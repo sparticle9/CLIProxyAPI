@@ -24,6 +24,7 @@ import (
 	codexlive "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/live"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/client/musecode"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/githubauth"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/managementasset"
@@ -155,9 +156,6 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 			log.WithError(errDisableTrustedProxies).Error("failed to disable trusted proxy handling")
 		}
 	}
-	if optionState.engineConfigurator != nil {
-		optionState.engineConfigurator(engine)
-	}
 
 	wd, err := os.Getwd()
 	if err != nil {
@@ -182,6 +180,16 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		pluginHost:                   optionState.pluginHost,
 		exampleAPIKeySafeModeEnabled: optionState.exampleAPIKeySafeMode,
 	}
+
+	// Register the private chain before request/error loggers or extension middleware can wrap it.
+	engine.Use(s.transcriptionAdmission(optionState.engineConfigurator != nil || len(optionState.extraMiddleware) != 0 || optionState.routerConfigurator != nil || normalizeInterceptorHost(optionState.pluginInterceptorHost) != nil))
+	if optionState.engineConfigurator != nil {
+		optionState.engineConfigurator(engine)
+	}
+	engine.POST(constant.TranscriptionPath, s.maxRequestBodyBytesMiddleware(), corsMiddleware(), s.exampleAPIKeySafeModeMiddleware(), AuthMiddleware(s.accessManager), s.transcribe)
+
+	// Avoid Gin's implicit 307 replay of a private POST from the trailing-slash spelling.
+	engine.POST(constant.TranscriptionPath+"/", func(c *gin.Context) { c.AbortWithStatus(http.StatusNotFound) })
 
 	// Resolve the interceptor host once so startup and reload share the same
 	// wiring. A caller-provided host keeps interceptor dispatch and capability

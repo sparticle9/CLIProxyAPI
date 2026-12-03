@@ -12,6 +12,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
@@ -232,12 +233,25 @@ func (a *accessAdapter) Identifier() (identifier string) {
 	return "plugin:" + pluginID + ":" + providerID
 }
 
+func (a *accessAdapter) SupportsBodylessAuthentication() bool { return a != nil && a.omitBody }
+
 func (a *accessAdapter) Authenticate(ctx context.Context, r *http.Request) (result *sdkaccess.Result, authErr *sdkaccess.AuthError) {
+	private := r != nil && r.URL != nil && r.URL.Path == constant.TranscriptionPath
+	if private && (a == nil || !a.omitBody) {
+		return nil, sdkaccess.NewDeniedError("body-dependent authentication unavailable", http.StatusForbidden)
+	}
 	if a == nil || a.provider == nil || a.host.isPluginFused(a.pluginID) || !a.host.pluginIdentityCurrent(a.pluginID, a.path, a.version) {
 		return nil, sdkaccess.NewNotHandledError()
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			if private {
+				recovered = "private frontend auth panic"
+				result = nil
+				authErr = sdkaccess.NewDeniedError("authentication failed", http.StatusForbidden)
+				a.host.fusePlugin(a.pluginID, "FrontendAuthProvider.Authenticate", recovered)
+				return
+			}
 			a.host.fusePlugin(a.pluginID, "FrontendAuthProvider.Authenticate", recovered)
 			result = nil
 			authErr = sdkaccess.NewNotHandledError()
@@ -300,6 +314,9 @@ func (a *accessAdapter) Authenticate(ctx context.Context, r *http.Request) (resu
 		DecodedBody: decodedBody,
 	})
 	if errAuthenticate != nil {
+		if private {
+			return nil, sdkaccess.NewDeniedError("authentication failed", http.StatusForbidden)
+		}
 		return nil, sdkaccess.NewNotHandledError()
 	}
 	if !resp.Authenticated {

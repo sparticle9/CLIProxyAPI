@@ -14,6 +14,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/api/middleware"
 	codexlive "github.com/router-for-me/CLIProxyAPI/v8/internal/client/codex/live"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/home"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/httpwire"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
@@ -505,7 +506,12 @@ func closeUnconsumedRequestOnAbort(c *gin.Context) {
 
 func accessAuthMiddleware(manager *sdkaccess.Manager, realtimeError bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		private := c.Request.URL.Path == constant.TranscriptionPath
 		if manager == nil {
+			if private {
+				c.AbortWithStatus(http.StatusUnauthorized)
+				return
+			}
 			middleware.CaptureAuthenticatedRequestBody(c)
 			if c.IsAborted() {
 				return
@@ -514,7 +520,23 @@ func accessAuthMiddleware(manager *sdkaccess.Manager, realtimeError bool) gin.Ha
 			return
 		}
 
-		result, err := manager.Authenticate(c.Request.Context(), c.Request)
+		authenticate := manager.Authenticate
+		if private {
+			authenticate = manager.AuthenticateWithoutBody
+		}
+		result, err := authenticate(c.Request.Context(), c.Request)
+		if private && (err != nil || result == nil) {
+			status := http.StatusUnauthorized
+			if err != nil {
+				status = err.HTTPStatusCode()
+				if status < 400 || status > 599 {
+					status = http.StatusForbidden
+				}
+			}
+			closeUnconsumedRequestOnAbort(c)
+			c.AbortWithStatus(status)
+			return
+		}
 		if err == nil {
 			if result != nil {
 				c.Set("userApiKey", result.Principal)

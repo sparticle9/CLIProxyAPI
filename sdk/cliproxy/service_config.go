@@ -280,6 +280,17 @@ func (s *Service) applyConfigRuntime(ctx context.Context, commit configCommit, s
 		return false
 	}
 	s.syncPluginModelRuntime(registrationCtx)
+	enabled := cfg.Codex.AudioTranscriptionEnabled && !cfg.Home.Enabled
+	if s.pluginHost == nil && (enabled || s.transcriptionWasEnabled) {
+		for _, a := range auths {
+			if a != nil && a.Provider == "codex" {
+				s.completeModelRegistrationForAuth(registrationCtx, a)
+			}
+		}
+	}
+	if ctx.Err() == nil {
+		s.transcriptionWasEnabled = enabled
+	}
 	if ctx.Err() == nil && s.hooks.OnConfigApplied != nil {
 		s.hooks.OnConfigApplied(s, cfg)
 	}

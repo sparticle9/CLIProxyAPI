@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"io"
 	"net"
 	"net/http"
@@ -783,6 +784,12 @@ func (h *OpenAIResponsesAPIHandler) ResponsesWebsocket(c *gin.Context) {
 		}
 		if requestModelName == "" {
 			requestModelName = strings.Clone(strings.TrimSpace(ojson.GetBytesNoCopy(lastRequest, "model").String()))
+		}
+		if constant.IsTranscriptionModel(requestModelName) {
+			if _, errWrite := writeResponsesWebsocketError(writer, wsTimelineLog, &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: fmt.Errorf("dictation requires POST /v1/audio/transcriptions")}); errWrite != nil {
+				return
+			}
+			continue
 		}
 		// Home may have written the last dispatch's usage identity into userApiKey.
 		c.Set(handlers.WebsocketCallerScopeKey, upgradeScope)

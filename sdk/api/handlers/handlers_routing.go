@@ -239,6 +239,9 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 
 	parsed := thinking.ParseSuffix(resolvedModelName)
 	baseModel := strings.TrimSpace(parsed.ModelName)
+	if err := rejectTranscription("", baseModel, ""); err != nil {
+		return nil, "", err
+	}
 
 	if errMsg := h.validateImageOnlyModel(baseModel, allowImageModel); errMsg != nil {
 		return nil, "", errMsg
@@ -275,6 +278,17 @@ func (h *BaseAPIHandler) getRequestDetailsWithOptions(modelName string, allowIma
 	// The thinking suffix is preserved in the model name itself, so no
 	// metadata-based configuration passing is needed.
 	return providers, resolvedModelName, nil
+}
+
+func privateExecutionMetadata(exit string, opts modelExecutionOptions) bool {
+	return exit == TranscriptionProtocol || opts.Path == TranscriptionPath || IsTranscriptionModel(opts.AuthSelectionModel)
+}
+
+func rejectTranscription(protocol, model, alt string, reserved ...bool) *interfaces.ErrorMessage {
+	if IsTranscriptionExecution(protocol, model, alt) || (len(reserved) > 0 && reserved[0]) {
+		return &interfaces.ErrorMessage{StatusCode: http.StatusBadRequest, Error: errors.New("dictation requires POST /v1/audio/transcriptions")}
+	}
+	return nil
 }
 
 // RegisteredModelProviders resolves a model and its suffix-free base against
@@ -419,6 +433,9 @@ func modelRoutersEnabled(host PluginModelRouterHost, skipPluginID string) bool {
 
 func (h *BaseAPIHandler) applyModelRouter(ctx context.Context, handlerType, modelName string, rawJSON []byte, stream bool, execOptions modelExecutionOptions) modelRouteDecision {
 	var decision modelRouteDecision
+	if rejectTranscription(handlerType, modelName, "") != nil {
+		return decision
+	}
 	host := h.modelRouterHost()
 	if host == nil || !modelRoutersEnabled(host, execOptions.SkipRouterPluginID) {
 		return decision

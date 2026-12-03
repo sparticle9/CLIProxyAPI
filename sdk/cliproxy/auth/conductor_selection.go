@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
@@ -2560,8 +2561,30 @@ func (m *Manager) rejectUnboundAntigravityKeepalive(providers []string, opts cli
 	return unboundKeepaliveError()
 }
 
+// Only the HTTP upload route requests this policy; no media or client credentials enter selection.
+type transcriptionSelectionKey struct{}
+
+func (m *Manager) SelectTranscriptionAuth(ctx context.Context, model string) (*Auth, error) {
+	if m == nil || m.HomeEnabled() {
+		return nil, &Error{Code: "auth_unavailable", Message: "local Codex OAuth required"}
+	}
+	ctx = context.WithValue(ctx, transcriptionSelectionKey{}, true)
+	a, err := m.SelectAuthByKind(ctx, "codex", model, AuthKindOAuth, cliproxyexecutor.Options{})
+	if err != nil {
+		return nil, err
+	}
+	if a == nil || a.TranscriptionToken() == "" || !registry.GetGlobalRegistry().ClientHasModelType(a.ID, model, constant.TranscriptionProtocol) {
+		return nil, &Error{Code: "auth_unavailable", Message: "no eligible Codex credential"}
+	}
+	return a, nil
+}
+
 func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, error) {
+	private := ctx != nil && ctx.Value(transcriptionSelectionKey{}) == true
 	if m.HomeEnabled() {
+		if private {
+			return nil, nil, &Error{Code: "auth_unavailable", Message: "local Codex OAuth required"}
+		}
 		clearSchedulerSelectionID(opts.Metadata)
 		auth, exec, _, err := m.pickNextViaHome(ctx, model, opts, tried)
 		return auth, exec, err
@@ -2578,6 +2601,12 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 	pinnedAuthID := pinnedAuthIDFromMetadata(opts.Metadata)
 	eligibility := authSelectionEligibilityForRequest(ctx, opts)
 	pluginScheduler, schedulerAcross := m.snapshotPluginScheduler()
+	if private {
+		if m.hasPluginScheduler() {
+			return nil, nil, &Error{Code: "auth_unavailable", Message: "plugin scheduling unavailable for transcription"}
+		}
+		pluginScheduler, schedulerAcross = nil, false
+	}
 
 	m.mu.RLock()
 	selector := m.selector
@@ -2610,6 +2639,9 @@ func (m *Manager) pickNextLegacy(ctx context.Context, provider, model string, op
 		affinityCandidates = make([]*Auth, 0, len(m.auths))
 	}
 	for _, candidate := range m.auths {
+		if private && (candidate.TranscriptionToken() == "" || !registryRef.ClientHasModelType(candidate.ID, model, constant.TranscriptionProtocol)) {
+			continue
+		}
 		if isAuthDisabled(candidate) || canonicalSchedulingProvider(executorKeyFromAuth(candidate)) != targetKey {
 			continue
 		}

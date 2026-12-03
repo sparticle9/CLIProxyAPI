@@ -52,6 +52,8 @@ func (p *provider) Identifier() string {
 	return p.name
 }
 
+func (p *provider) SupportsBodylessAuthentication() bool { return true }
+
 func (p *provider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.Result, *sdkaccess.AuthError) {
 	if p == nil {
 		return nil, sdkaccess.NewNotHandledError()

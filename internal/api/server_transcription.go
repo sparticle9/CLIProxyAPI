@@ -1,0 +1,302 @@
+package api
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"math"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"net/textproto"
+	"path"
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/MoeForge/moego/json"
+	"github.com/gin-gonic/gin"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
+	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
+)
+
+const (
+	transcriptionWireLimit   = 11 << 20
+	transcriptionFileLimit   = 10 << 20
+	transcriptionFieldLimit  = 64 << 10
+	transcriptionResultLimit = 1 << 20
+)
+
+var transcriptionSlots = make(chan struct{}, 2)
+
+func (s *Server) transcriptionAdmission(customMiddleware bool) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		r := c.Request
+		if path.Clean(r.URL.Path) != constant.TranscriptionPath {
+			c.Next()
+			return
+		}
+		reject := func(status int) { closeUnconsumedRequestOnAbort(c); c.AbortWithStatus(status) }
+		cfg := s.handlers.CurrentConfig()
+		if r.URL.EscapedPath() != constant.TranscriptionPath || r.Method != http.MethodPost ||
+			customMiddleware || cfg == nil || !cfg.CodexAudioTranscriptionEnabled {
+			reject(http.StatusNotFound)
+			return
+		}
+		// Do not expose media to plugin hooks or bypass an installed request policy.
+		if h := s.pluginHost; h != nil && (h.HasRequestInterceptors() || h.HasModelRouters() || h.HasExecutorCandidateProvider("codex") || h.HasAuthProvider("codex")) {
+			reject(http.StatusServiceUnavailable)
+			return
+		}
+		select {
+		case transcriptionSlots <- struct{}{}:
+			defer func() { <-transcriptionSlots }()
+		default:
+			c.Header("Retry-After", "1")
+			reject(http.StatusTooManyRequests)
+			return
+		}
+		// Unlike general Gin recovery, never dump a private request, headers or panic value.
+		defer func() {
+			if recover() != nil {
+				reject(http.StatusInternalServerError)
+			}
+		}()
+		if r.ContentLength > transcriptionWireLimit {
+			reject(http.StatusRequestEntityTooLarge)
+			return
+		}
+		r.Body = http.MaxBytesReader(c.Writer, r.Body, transcriptionWireLimit)
+		// Cancellation must unblock a stalled upload; the handler still owns its slot until it exits.
+		body := r.Body
+		stop := context.AfterFunc(r.Context(), func() { _ = body.Close() })
+		defer stop()
+		c.Next()
+	}
+}
+
+type transcriptionUpload struct {
+	body                                    []byte
+	contentType, model, publicModel, format string
+}
+
+// Reframe only the documented fields. Do not spool the audio or forward arbitrary part headers.
+func parseTranscription(r *http.Request) (transcriptionUpload, int) {
+	var u transcriptionUpload
+	mt, params, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if err != nil || mt != "multipart/form-data" || params["boundary"] == "" || len(params["boundary"]) > 70 || (r.Header.Get("Content-Encoding") != "" && r.Header.Get("Content-Encoding") != "identity") {
+		return u, 400
+	}
+	// Read through EOF, including an epilogue after the closing multipart boundary.
+	wire, err := io.ReadAll(io.LimitReader(r.Body, transcriptionWireLimit+1))
+	var tooLarge *http.MaxBytesError
+	if len(wire) > transcriptionWireLimit || errors.As(err, &tooLarge) {
+		return u, 413
+	}
+	if err != nil {
+		return u, 400
+	}
+	reader := multipart.NewReader(bytes.NewReader(wire), params["boundary"])
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	seen := map[string]bool{}
+	u.model = constant.TranscriptionModel
+	u.publicModel = u.model
+	u.format = "json"
+	for {
+		p, err := reader.NextRawPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return u, 400
+		}
+		name := p.FormName()
+		if seen[name] || p.Header.Get("Content-Transfer-Encoding") != "" {
+			return u, 400
+		}
+		seen[name] = true
+		if name == "file" {
+			fn := p.FileName()
+			if fn == "" || strings.ContainsAny(fn, "\r\n") {
+				return u, 400
+			}
+			h := textproto.MIMEHeader{}
+			h.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": "file", "filename": fn}))
+			ct := p.Header.Get("Content-Type")
+			if ct == "" {
+				ct = "application/octet-stream"
+			}
+			if _, _, err := mime.ParseMediaType(ct); err != nil {
+				return u, 400
+			}
+			h.Set("Content-Type", ct)
+			part, err := w.CreatePart(h)
+			if err != nil {
+				return u, 400
+			}
+			n, err := io.Copy(part, io.LimitReader(p, transcriptionFileLimit+1))
+			if n > transcriptionFileLimit {
+				return u, 413
+			}
+			if err != nil || n == 0 {
+				return u, 400
+			}
+			continue
+		}
+		if p.FileName() != "" {
+			return u, 400
+		}
+		v, err := io.ReadAll(io.LimitReader(p, transcriptionFieldLimit+1))
+		if len(v) > transcriptionFieldLimit {
+			return u, 413
+		}
+		if err != nil || !utf8.Valid(v) {
+			return u, 400
+		}
+		val := string(v)
+		switch name {
+		case "model":
+			u.publicModel = val
+			switch val {
+			case "whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-transcribe":
+			default:
+				if strings.Contains(val, "(") || !constant.IsTranscriptionModel(val) {
+					return u, 400
+				}
+				u.model = val
+			}
+		case "response_format":
+			if val != "text" && val != "json" {
+				return u, 400
+			}
+			u.format = val
+		case "stream":
+			if val != "false" {
+				return u, 400
+			}
+			continue
+		case "temperature":
+			n, err := strconv.ParseFloat(val, 64)
+			if err != nil || math.IsNaN(n) || n < 0 || n > 1 {
+				return u, 400
+			}
+		case "language", "prompt":
+		default:
+			return u, 400
+		}
+		if w.WriteField(name, val) != nil {
+			return u, 400
+		}
+	}
+	if !seen["file"] || w.Close() != nil {
+		return u, 400
+	}
+	u.body = buf.Bytes()
+	u.contentType = w.FormDataContentType()
+	return u, 0
+}
+
+func (s *Server) transcribe(c *gin.Context) {
+	cfg := s.getConfig()
+	m := s.handlers.AuthManager
+	if cfg == nil || !cfg.Codex.AudioTranscriptionEnabled || cfg.Home.Enabled || m == nil || m.HomeEnabled() {
+		c.Status(404)
+		return
+	}
+	u, status := parseTranscription(c.Request)
+	if status != 0 {
+		c.Status(status)
+		return
+	}
+	ctx := c.Request.Context()
+	if ctx.Err() != nil {
+		c.Status(http.StatusRequestTimeout)
+		return
+	}
+	// Reload can disable the operation while a client uploads.
+	cfg = s.getConfig()
+	if cfg == nil || !cfg.Codex.AudioTranscriptionEnabled || cfg.Home.Enabled {
+		c.Status(404)
+		return
+	}
+	a, err := m.SelectTranscriptionAuth(ctx, u.model)
+	if err != nil || a.TranscriptionToken() == "" {
+		c.Status(503)
+		return
+	}
+	req := coreexecutor.Request{Model: constant.TranscriptionModel, Payload: u.body}
+	opts := coreexecutor.Options{
+		Headers: c.Request.Header.Clone(), SourceFormat: translator.FromString(constant.TranscriptionProtocol),
+		Metadata: map[string]any{coreexecutor.RequestPathMetadataKey: constant.TranscriptionPath, coreexecutor.RequestedModelMetadataKey: u.publicModel},
+	}
+	opts.Headers.Set("Content-Type", u.contentType)
+	body, ct, err := helps.ApplyMediaPayloadConfig(cfg, "codex", req.Model, "codex", u.body, u.contentType, req, opts, a)
+	if err != nil {
+		c.Status(400)
+		return
+	}
+	proxy := a.ProxyURL
+	if proxy == "" {
+		proxy = cfg.ProxyURL
+	}
+	tr, _, err := proxyutil.BuildHTTPTransport(proxy)
+	if err != nil {
+		c.Status(503)
+		return
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if tr != nil {
+		client.Transport = tr
+		defer tr.CloseIdleConnections()
+	}
+	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://chatgpt.com/backend-api/transcribe", bytes.NewReader(body))
+	if err != nil {
+		c.Status(502)
+		return
+	}
+	upstream.Header.Set("Authorization", "Bearer "+a.TranscriptionToken())
+	upstream.Header.Set("Content-Type", ct)
+	upstream.Header.Set("Accept", "application/json")
+	if account, _ := a.Metadata["account_id"].(string); account != "" {
+		upstream.Header.Set("Chatgpt-Account-Id", account)
+	}
+	resp, err := client.Do(upstream)
+	if err != nil {
+		c.Status(502)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, transcriptionResultLimit+1))
+	if err != nil || len(data) > transcriptionResultLimit {
+		c.Status(502)
+		return
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		code := "upstream_error"
+		if resp.StatusCode == 403 && (strings.EqualFold(resp.Header.Get("Cf-Mitigated"), "challenge") || bytes.Contains(bytes.ToLower(data), []byte("cf_chl"))) {
+			code = "upstream_challenge"
+		}
+		status := resp.StatusCode
+		if status < 400 || status > 599 {
+			status = 502
+		}
+		c.JSON(status, gin.H{"error": gin.H{"code": code}})
+		return
+	}
+	var result map[string]json.RawMessage
+	var text *string
+	if !utf8.Valid(data) || json.Unmarshal(data, &result) != nil || json.Unmarshal(result["text"], &text) != nil || text == nil {
+		c.Status(502)
+		return
+	}
+	if u.format == "text" {
+		c.Data(200, "text/plain; charset=utf-8", []byte(*text))
+		return
+	}
+	c.JSON(200, gin.H{"text": *text})
+}

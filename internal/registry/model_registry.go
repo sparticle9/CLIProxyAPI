@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/MoeForge/moego/json"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
 	misc "github.com/router-for-me/CLIProxyAPI/v8/internal/misc"
 	log "github.com/sirupsen/logrus"
 )
@@ -1485,6 +1486,14 @@ func (r *ModelRegistry) ClientSupportsModel(clientID, modelID string) bool {
 	return false
 }
 
+// ClientHasModelType checks this credential's exact published route, not an alias or another provider's model.
+func (r *ModelRegistry) ClientHasModelType(clientID, modelID, modelType string) bool {
+	r.mutex.RLock()
+	defer r.mutex.RUnlock()
+	info := r.clientModelInfos[clientID][modelID]
+	return info != nil && info.Type == modelType
+}
+
 // ClientModelRoute returns the metadata key and alias for the first matching client route.
 func (r *ModelRegistry) ClientModelRoute(clientID string, modelIDs ...string) (metadataModelID, oauthAlias string) {
 	route := r.LookupClientModelRoute(clientID, modelIDs...)
@@ -2239,7 +2248,7 @@ func (r *ModelRegistry) GetFirstAvailableModel(handlerType string) (string, erro
 
 	// Find the first model with available clients
 	for _, model := range models {
-		if model.ID == "" {
+		if model.ID == "" || model.Type == constant.TranscriptionProtocol || constant.IsTranscriptionModel(model.ID) {
 			continue
 		}
 		if count := r.GetModelCount(model.ID); count > 0 {

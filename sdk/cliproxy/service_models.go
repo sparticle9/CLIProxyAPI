@@ -356,6 +356,9 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 	}
 	models = applyExcludedModels(models, excluded)
 	models = applyOAuthModelAliasForAuth(cfg, provider, authKind, a.Attributes, models)
+	if provider == "codex" && cfg != nil && cfg.Codex.AudioTranscriptionEnabled && !cfg.Home.Enabled && a.TranscriptionToken() != "" {
+		models = append(models, applyExcludedModels([]*ModelInfo{{ID: constant.TranscriptionModel, Object: "model", OwnedBy: "openai", Type: constant.TranscriptionProtocol, DisplayName: "Codex OAuth Dictation", SupportedInputModalities: []string{"audio"}, SupportedOutputModalities: []string{"text"}}}, excluded)...)
+	}
 	if ctx.Err() != nil {
 		return true
 	}

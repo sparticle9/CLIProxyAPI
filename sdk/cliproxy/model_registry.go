@@ -1,6 +1,7 @@
 package cliproxy
 
 import (
+	"context"
 	"maps"
 	"strings"
 
@@ -53,17 +54,18 @@ func SetGlobalModelRegistryHook(hook ModelRegistryHook) {
 // registry lock. Obsolete inherited exclusions must not advance the registry epoch
 // and invalidate newer work, even if the credential attributes are unchanged.
 type modelRegistrationFence struct {
-	globalExclusions          map[string]diff.ExcludedModelsSummary
-	exclusionProvider         string
-	fallbackExclusionProvider string
-	registryEpoch             uint64
-	registrationEpoch         uint64
-	generation                uint64
-	prefix                    string
-	provider                  string
-	disabled                  bool
-	authKind                  string
-	attributes                map[string]string
+	transcriptionEnabled, transcriptionEligible bool
+	globalExclusions                            map[string]diff.ExcludedModelsSummary
+	exclusionProvider                           string
+	fallbackExclusionProvider                   string
+	registryEpoch                               uint64
+	registrationEpoch                           uint64
+	generation                                  uint64
+	prefix                                      string
+	provider                                    string
+	disabled                                    bool
+	authKind                                    string
+	attributes                                  map[string]string
 }
 
 func newModelRegistrationFence(a *coreauth.Auth, cfg *config.Config) modelRegistrationFence {
@@ -82,16 +84,18 @@ func newModelRegistrationFence(a *coreauth.Auth, cfg *config.Config) modelRegist
 		provider = "openai-compatibility"
 	}
 	return modelRegistrationFence{
-		globalExclusions:  exclusions,
-		exclusionProvider: provider,
-		registryEpoch:     GlobalModelRegistry().ClientRegistrationEpoch(a.ID),
-		registrationEpoch: a.RegistrationEpoch,
-		generation:        a.Generation,
-		prefix:            a.Prefix,
-		provider:          a.Provider,
-		disabled:          a.Disabled || a.Status == coreauth.StatusDisabled,
-		authKind:          a.AuthKind(),
-		attributes:        maps.Clone(a.Attributes),
+		globalExclusions:      exclusions,
+		transcriptionEnabled:  cfg != nil && cfg.Codex.AudioTranscriptionEnabled && !cfg.Home.Enabled,
+		transcriptionEligible: a.TranscriptionToken() != "",
+		exclusionProvider:     provider,
+		registryEpoch:         GlobalModelRegistry().ClientRegistrationEpoch(a.ID),
+		registrationEpoch:     a.RegistrationEpoch,
+		generation:            a.Generation,
+		prefix:                a.Prefix,
+		provider:              a.Provider,
+		disabled:              a.Disabled || a.Status == coreauth.StatusDisabled,
+		authKind:              a.AuthKind(),
+		attributes:            maps.Clone(a.Attributes),
 	}
 }
 
@@ -106,6 +110,7 @@ func (f modelRegistrationFence) withAuth(a *coreauth.Auth) modelRegistrationFenc
 	next.globalExclusions = f.globalExclusions
 	next.fallbackExclusionProvider = f.fallbackExclusionProvider
 	next.registryEpoch = f.registryEpoch
+	next.transcriptionEnabled = f.transcriptionEnabled
 	return next
 }
 
@@ -131,9 +136,17 @@ func (f modelRegistrationFence) publishUnregister(s *Service, authID string) boo
 
 func (f modelRegistrationFence) publishIfCurrent(s *Service, authID string, publish func() bool) bool {
 	publishWithConfig := func() bool {
-		if s != nil && !f.disabled && f.authKind != coreauth.AuthKindAPIKey && strings.TrimSpace(f.attributes["excluded_models"]) == "" {
+		codex := f.exclusionProvider == "codex" && !f.disabled && f.authKind == coreauth.AuthKindOAuth
+		inherited := !f.disabled && f.authKind != coreauth.AuthKindAPIKey && strings.TrimSpace(f.attributes["excluded_models"]) == ""
+		if s != nil && (codex || inherited) {
 			s.cfgMu.RLock()
 			defer s.cfgMu.RUnlock()
+			if codex && f.transcriptionEnabled != (s.cfg != nil && s.cfg.Codex.AudioTranscriptionEnabled && !s.cfg.Home.Enabled) {
+				return false
+			}
+			if !inherited {
+				return publish()
+			}
 			// Match the watcher's normalization so no-op and unrelated reloads do not
 			// discard work. A real change always schedules a replacement: the watcher
 			// redispatches affected auths, and applyConfigRuntime re-registers every
@@ -153,6 +166,11 @@ func (f modelRegistrationFence) publishIfCurrent(s *Service, authID string, publ
 	}
 	if s == nil || s.coreManager == nil {
 		return publishWithConfig()
+	}
+	if f.transcriptionEnabled && f.exclusionProvider == "codex" {
+		return s.coreManager.PublishIfRegistrationCurrentContext(context.Background(), authID, f.registrationEpoch, f.prefix, f.provider, f.disabled, f.authKind, f.attributes, func(current *coreauth.Auth) bool {
+			return (current.TranscriptionToken() != "") == f.transcriptionEligible && publishWithConfig()
+		})
 	}
 	return s.coreManager.PublishIfRegistrationCurrent(authID, f.registrationEpoch, f.prefix, f.provider, f.disabled, f.authKind, f.attributes, publishWithConfig)
 }

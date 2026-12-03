@@ -49,6 +49,30 @@ func (a *Auth) AuthKind() string {
 	return ""
 }
 
+// TranscriptionToken accepts only original Codex OAuth credentials for the fixed ChatGPT origin.
+func (a *Auth) TranscriptionToken() string {
+	if a == nil || a.Disabled || a.Status == StatusDisabled || a.Provider != "codex" || a.AuthKind() != AuthKindOAuth || IsCodexUseSIWC(a) || IsPluginVirtualAuth(a) {
+		return ""
+	}
+	if a.Attributes[AttributeAPIKey] != "" || authMetadataString(a, AttributeAPIKey) != "" ||
+		a.Attributes["compat_name"] != "" || a.Attributes["provider_key"] != "" {
+		return ""
+	}
+	for _, base := range []string{a.Attributes["base_url"], authMetadataString(a, "base_url")} {
+		switch strings.TrimRight(strings.TrimSpace(base), "/") {
+		case "", "https://chatgpt.com/backend-api", "https://chatgpt.com/backend-api/codex":
+		default:
+			return ""
+		}
+	}
+	token, _ := a.Metadata["access_token"].(string)
+	token = strings.TrimSpace(token)
+	if token == a.RejectedAccessToken {
+		return ""
+	}
+	return token
+}
+
 // AuthSourceKind returns where the Auth entry came from at runtime.
 func (a *Auth) AuthSourceKind() string {
 	if a == nil {
