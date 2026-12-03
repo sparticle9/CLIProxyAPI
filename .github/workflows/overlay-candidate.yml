@@ -245,6 +245,7 @@ jobs:
             io.goodhope.overlay-upstream=${{ env.UPSTREAM_SHA }}
             io.goodhope.overlay-patch=${{ env.PATCH_HEAD }}
             io.goodhope.overlay-tree=${{ env.CANDIDATE_TREE }}
+            io.goodhope.overlay-pipeline=${{ inputs.expected_pipeline_blob }}
 
       - name: Check image version on its native architecture
         shell: bash

@@ -50,20 +50,67 @@ jobs:
               const prefix = `Audio release ${upstream}-audio.`;
               const previous = await github.rest.actions.listWorkflowRuns({ owner, repo, workflow_id: 'overlay-candidate.yml', per_page: 100 });
               const runs = previous.data.workflow_runs;
-              if (runs.some(run => (run.display_title || '').startsWith(prefix) && (run.display_title || '').endsWith(` patch ${patch} pipeline ${pipeline}`))) {
-                core.info('This upstream release, patch head and build workflow have already been attempted.');
+              const prior = runs.find(run => (run.display_title || '').startsWith(prefix) && (run.display_title || '').endsWith(` patch ${patch} pipeline ${pipeline}`));
+              if (prior && (prior.status !== 'completed' || prior.conclusion !== 'success')) {
+                core.info('This exact release is running or failed; inspect its result before retrying.');
                 return;
               }
               if (runs.some(run => (run.display_title || '').startsWith('Audio release ') && run.status !== 'completed')) {
                 core.info('An audio release is already running; the next sync will recheck.');
                 return;
               }
+              const root = 'https://ghcr.io';
+              const registryPath = '/v2/sparticle9/cli-proxy-api/';
+              const tokenUrl = `${root}/token?service=ghcr.io&scope=repository:sparticle9/cli-proxy-api:pull`;
+              const tokenResponse = await fetch(tokenUrl);
+              if (!tokenResponse.ok) throw new Error(`Registry token request failed: ${tokenResponse.status}`);
+              const token = (await tokenResponse.json()).token;
+              if (!token) throw new Error('Registry token is missing');
+              const registryGet = async (path, accept) => {
+                const url = new URL(path, root);
+                if (url.origin !== root || !url.pathname.startsWith(registryPath)) throw new Error('Unexpected registry URL');
+                const headers = { Authorization: `Bearer ${token}` };
+                if (accept) headers.Accept = accept;
+                const result = await fetch(url, { headers });
+                if (!result.ok) throw new Error(`Registry lookup failed: ${result.status}`);
+                return result;
+              };
+              const tags = [];
+              let next = `${registryPath}tags/list?n=100`;
+              while (next) {
+                const page = await registryGet(next);
+                tags.push(...((await page.json()).tags || []));
+                const match = (page.headers.get('link') || '').match(/<([^>]+)>;\s*rel="?next"?/i);
+                next = match ? match[1] : null;
+              }
+              const tagPrefix = `${upstream}-audio.`;
+              const tagRevisions = tags.map(tag => {
+                if (!tag.startsWith(tagPrefix)) return 0;
+                const match = tag.slice(tagPrefix.length).match(/^([1-9]\d*)(?:-(?:amd64|arm64))?$/);
+                return match ? Number(match[1]) : 0;
+              });
+              const complete = tags.filter(tag => tag.startsWith(tagPrefix) && /^[1-9]\d*$/.test(tag.slice(tagPrefix.length)))
+                .sort((a, b) => Number(b.slice(tagPrefix.length)) - Number(a.slice(tagPrefix.length)));
+              if (complete.length) {
+                const acceptIndex = 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json';
+                const acceptImage = 'application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json';
+                const index = await (await registryGet(`${registryPath}manifests/${encodeURIComponent(complete[0])}`, acceptIndex)).json();
+                const platform = (index.manifests || []).find(item => item.platform?.os === 'linux' && item.platform?.architecture === 'amd64');
+                if (!platform) throw new Error('Published manifest does not contain linux/amd64');
+                const manifest = await (await registryGet(`${registryPath}manifests/${platform.digest}`, acceptImage)).json();
+                const config = await (await registryGet(`${registryPath}blobs/${manifest.config.digest}`)).json();
+                const labels = config.config?.Labels || {};
+                if (labels['io.goodhope.overlay-upstream'] === upstreamSha && labels['io.goodhope.overlay-patch'] === patch && labels['io.goodhope.overlay-pipeline'] === pipeline) {
+                  core.info(`Published image ${complete[0]} already matches the upstream, patch and workflow.`);
+                  return;
+                }
+              }
               const revisions = runs.map(run => {
                 if (!(run.display_title || '').startsWith(prefix)) return 0;
                 const match = run.display_title.slice(prefix.length).match(/^([1-9]\d*) patch /);
                 return match ? Number(match[1]) : 0;
               });
-              const revision = String(Math.max(0, ...revisions) + 1);
+              const revision = String(Math.max(0, ...revisions, ...tagRevisions) + 1);
               await github.rest.actions.createWorkflowDispatch({
                 owner, repo, workflow_id: 'overlay-candidate.yml', ref: 'main',
                 inputs: { upstream_ref: upstream, patch_base_ref: 'v8.1.13', patch_branch: branch,
