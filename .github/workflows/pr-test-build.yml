@@ -6,28 +6,47 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: pr-test-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GOTOOLCHAIN: local
+  GOMAXPROCS: 1
+  GOMEMLIMIT: 2GiB
+
 jobs:
   build:
-    runs-on: ubuntu-latest
+    name: Build (${{ matrix.goos }})
+    runs-on: ubuntu-slim
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - goos: linux
+            cgo: '1'
+          - goos: solaris
+            cgo: '0'
     steps:
-      - name: Checkout
+      - name: Checkout exact event source
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-          cache: true
-      - name: Refresh models catalog
-        run: bash .github/scripts/refresh-model-catalogs.sh
-      - name: Build
+          cache: false
+      - name: Inspect runner capacity
         run: |
-          go build -o test-output ./cmd/server
-          rm -f test-output
-      - name: Cross-build for Solaris
+          nproc
+          free -m
+          df -h .
+      - name: Build pinned source
         env:
-          GOOS: solaris
+          GOOS: ${{ matrix.goos }}
           GOARCH: amd64
-          CGO_ENABLED: 0
-        run: |
-          go build -o test-output-solaris ./cmd/server
-          rm -f test-output-solaris
+          CGO_ENABLED: ${{ matrix.cgo }}
+        run: go build -p 1 -o "$RUNNER_TEMP/cpa-${{ matrix.goos }}" ./cmd/server
