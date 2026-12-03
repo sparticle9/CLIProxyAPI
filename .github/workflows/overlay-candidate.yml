@@ -76,8 +76,8 @@ jobs:
 
           git switch --detach "$upstream_sha"
           for commit in "${commits[@]}"; do
-            git -c user.name='overlay-candidate-builder' \
-                -c user.email='overlay-candidate-builder@localhost' \
+            git -c user.name='sparticle9' \
+                -c user.email='201596840+sparticle9@users.noreply.github.com' \
                 cherry-pick -x "$commit"
           done
 
