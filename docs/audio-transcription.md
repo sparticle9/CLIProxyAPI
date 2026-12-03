@@ -1,0 +1,67 @@
+# Optional Codex completed-file transcription
+
+This overlay targets vanilla CPA v8.1.12 (`1c0d1cd5fea1cb2aeda5a06358bf74ae9277a3cd`).
+It is a separate reviewable feature, not an update to the repository's canonical
+native source or an installed-service deployment. Qualification and remaining
+acceptance work are tracked in [AIG-21](https://linear.app/tianjis/issue/AIG-21).
+
+## Enablement and authentication
+
+The endpoint is disabled by default. Enable it explicitly:
+
+```yaml
+oauth:
+  providers:
+    codex:
+      audio-transcription-enabled: true
+```
+
+`POST /v1/audio/transcriptions` requires the configured CPA client authentication
+and an eligible original Codex OAuth credential for the fixed ChatGPT origin.
+API-key provider credentials, SIWC credentials and alternate origins are rejected.
+Home mode and incompatible plugin or extension middleware fail closed. Reloading
+the flag reconciles registration and rechecks enablement after an upload.
+
+This vanilla overlay adds no per-client model groups or entitlements. Do not
+apply the historical native fork's group policy to this branch by assumption.
+Worker permissions and provider credential ownership remain separate concerns.
+
+## HTTP contract and limits
+
+Send one multipart `file`, optionally with `model`, `language`, `prompt`,
+`temperature`, `response_format` and `stream=false`. The operational model is
+`codex-audio-transcription`; recognized compatibility selectors do not select a
+paid OpenAI transcription API. JSON returns a string `text`; `text` returns
+UTF-8 plain text. Empty transcripts are valid. Streaming, timestamps,
+diarization and other fields are rejected.
+
+Inbound limits are 11 MiB for the complete wire body, 10 MiB for the file and
+64 KiB for each scalar. At most two transcription requests can be active per
+process; additional requests return 429 before reading their bodies. Responses
+from the upstream are bounded to 1 MiB. These bounds do not qualify arbitrary
+audio codecs or hosted resource capacity.
+
+The route sends one request to the fixed ChatGPT transcription endpoint, with
+no retry, redirect following or alternate provider. It uses existing credential
+or global proxy configuration without changing either. Client cancellation
+propagates through upload and upstream execution. Payload rules run once as
+the final business-payload step before transport framing.
+
+## Privacy and qualification
+
+Admission precedes request/error logging and extension middleware. Audio,
+filenames, prompts, transcripts and raw upstream error bodies are not logged.
+Errors are reduced to safe statuses and error codes. Do not retain those private
+values in additional acceptance scripts or receipts.
+
+Synthetic protocol/privacy checks and a successful bounded live backend probe
+are distinct from actual Spokenly acceptance. Spokenly must use the intended
+custom **Transcribe File** model with fallback and postprocessing disabled, and
+the request must be attributed to this candidate. A successful backend probe
+alone does not prove the app used it. Publication and deployment require their
+own authorization.
+
+Run the full Go suite and server build on the approved remote build host. The
+focused race command is `go test -race -run '^TestTranscription'` over the affected
+packages; record its package list and exact result in the PR. Preserve stock
+baseline failures rather than hiding them or claiming a fully green suite.
