@@ -8,6 +8,7 @@ import (
 	"math"
 	"mime"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"path"
@@ -18,8 +19,10 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/logging"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
 	coreexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/proxyutil"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/translator"
 )
@@ -213,6 +216,53 @@ func parseTranscription(r *http.Request) (transcriptionUpload, int) {
 	return u, 0
 }
 
+type transcriptionUsageExecutor struct{}
+
+func (transcriptionUsageExecutor) Identifier() string { return "codex" }
+
+func (transcriptionUsageExecutor) UsageExecutorType() string { return "transcription" }
+
+type transcriptionUsageError struct {
+	status  int
+	message string
+}
+
+func (e transcriptionUsageError) Error() string { return e.message }
+
+func (e transcriptionUsageError) StatusCode() int { return e.status }
+
+func newTranscriptionUsageError(status int, message string) error {
+	if status <= 0 {
+		status = http.StatusBadGateway
+	}
+	return transcriptionUsageError{status: status, message: message}
+}
+
+func transcriptionUsageContext(c *gin.Context, publicModel string) context.Context {
+	ctx := c.Request.Context()
+	if logging.GetRequestID(ctx) == "" {
+		if requestID, err := logging.GenerateRequestID(); err == nil {
+			logging.SetGinRequestID(c, requestID)
+			ctx = logging.WithRequestID(ctx, requestID)
+		}
+	}
+	ctx = logging.WithEndpoint(ctx, http.MethodPost+" "+constant.TranscriptionPath)
+	clientIP := strings.TrimSpace(c.Request.RemoteAddr)
+	if host, _, err := net.SplitHostPort(clientIP); err == nil {
+		clientIP = strings.TrimSpace(host)
+	}
+	ctx = logging.WithClientRequestMetadata(ctx, logging.ClientRequestMetadata{
+		ClientIP:         clientIP,
+		ResolvedClientIP: strings.TrimSpace(c.ClientIP()),
+		XForwardedFor:    strings.TrimSpace(strings.Join(c.Request.Header.Values("X-Forwarded-For"), ", ")),
+		UserAgent:        strings.TrimSpace(c.Request.UserAgent()),
+	})
+	ctx = logging.WithResponseStatusHolder(ctx)
+	ctx = coreusage.WithRequestedModelAlias(ctx, publicModel)
+	ctx = coreusage.WithStream(ctx, false)
+	return coreusage.CaptureIdentity(ctx)
+}
+
 func (s *Server) transcribe(c *gin.Context) {
 	cfg := s.getConfig()
 	m := s.handlers.AuthManager
@@ -230,6 +280,8 @@ func (s *Server) transcribe(c *gin.Context) {
 		c.Status(http.StatusRequestTimeout)
 		return
 	}
+	ctx = transcriptionUsageContext(c, u.publicModel)
+	c.Request = c.Request.WithContext(ctx)
 	// Reload can disable the operation while a client uploads.
 	cfg = s.getConfig()
 	if cfg == nil || !cfg.Codex.AudioTranscriptionEnabled || cfg.Home.Enabled {
@@ -241,6 +293,7 @@ func (s *Server) transcribe(c *gin.Context) {
 		c.Status(503)
 		return
 	}
+	reporter := helps.NewExecutorUsageReporter(ctx, transcriptionUsageExecutor{}, constant.TranscriptionModel, a)
 	req := coreexecutor.Request{Model: constant.TranscriptionModel, Payload: u.body}
 	opts := coreexecutor.Options{
 		Headers: c.Request.Header.Clone(), SourceFormat: translator.FromString(constant.TranscriptionProtocol),
@@ -266,6 +319,7 @@ func (s *Server) transcribe(c *gin.Context) {
 		client.Transport = tr
 		defer tr.CloseIdleConnections()
 	}
+	client = reporter.TrackHTTPClient(client)
 	upstream, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://chatgpt.com/backend-api/transcribe", bytes.NewReader(body))
 	if err != nil {
 		c.Status(502)
@@ -281,12 +335,15 @@ func (s *Server) transcribe(c *gin.Context) {
 	}
 	resp, err := client.Do(upstream)
 	if err != nil {
+		reporter.PublishFailure(ctx, newTranscriptionUsageError(http.StatusBadGateway, "transcription upstream transport failed"))
 		c.Status(502)
 		return
 	}
 	defer func() { _ = resp.Body.Close() }()
 	data, err := io.ReadAll(io.LimitReader(resp.Body, transcriptionResultLimit+1))
+	reporter.MarkUpstreamComplete()
 	if err != nil || len(data) > transcriptionResultLimit {
+		reporter.PublishFailure(ctx, newTranscriptionUsageError(http.StatusBadGateway, "transcription upstream response unreadable"))
 		c.Status(502)
 		return
 	}
@@ -299,15 +356,18 @@ func (s *Server) transcribe(c *gin.Context) {
 		if status < 400 || status > 599 {
 			status = 502
 		}
+		reporter.PublishFailure(ctx, newTranscriptionUsageError(resp.StatusCode, "transcription upstream request failed"))
 		c.JSON(status, gin.H{"error": gin.H{"code": code}})
 		return
 	}
 	var result map[string]json.RawMessage
 	var text *string
 	if !utf8.Valid(data) || json.Unmarshal(data, &result) != nil || json.Unmarshal(result["text"], &text) != nil || text == nil {
+		reporter.PublishFailure(ctx, newTranscriptionUsageError(http.StatusBadGateway, "transcription upstream response invalid"))
 		c.Status(502)
 		return
 	}
+	reporter.Publish(ctx, coreusage.Detail{})
 	if u.format == "text" {
 		c.Data(200, "text/plain; charset=utf-8", []byte(*text))
 		return

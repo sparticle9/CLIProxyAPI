@@ -65,8 +65,13 @@ the final business-payload step before transport framing.
 
 Admission precedes request/error logging and extension middleware. Audio,
 filenames, prompts, transcripts and raw upstream error bodies are not logged.
-Errors are reduced to safe statuses and error codes. Do not retain those private
-values in additional acceptance scripts or receipts.
+Errors are reduced to safe statuses and error codes. After client authentication
+and credential selection, each upstream attempt publishes the ordinary usage
+transaction metadata: endpoint, fixed model plus client alias, client/credential
+attribution, outcome, status, latency and zero token detail. That usage record
+is for transaction visibility, not detailed billing; it still omits the private
+content and raw upstream error bodies above. Do not retain those private values
+in additional acceptance scripts or receipts.
 
 Synthetic protocol/privacy checks and a successful bounded live backend probe
 are distinct from actual Spokenly acceptance. Spokenly must use the intended

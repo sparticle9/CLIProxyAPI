@@ -21,6 +21,7 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
+	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 	log "github.com/sirupsen/logrus"
 )
 
@@ -378,6 +379,113 @@ func TestTranscriptionAuthCannotSkipBodyPolicy(t *testing.T) {
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != 403 || counter.reads != 0 {
 		t.Fatal("earlier valid client key bypassed body-dependent auth policy")
+	}
+}
+
+type capturedTranscriptionUsage struct {
+	record    coreusage.Record
+	endpoint  string
+	requestID string
+	userAgent string
+}
+
+type transcriptionUsageCapture struct {
+	records chan capturedTranscriptionUsage
+}
+
+func (p *transcriptionUsageCapture) HandleUsage(ctx context.Context, record coreusage.Record) {
+	if record.Model != constant.TranscriptionModel {
+		return
+	}
+	metadata := logging.GetClientRequestMetadata(ctx)
+	select {
+	case p.records <- capturedTranscriptionUsage{
+		record:    record,
+		endpoint:  logging.GetEndpoint(ctx),
+		requestID: logging.GetRequestID(ctx),
+		userAgent: metadata.UserAgent,
+	}:
+	default:
+	}
+}
+
+type noopTranscriptionUsagePlugin struct{}
+
+func (noopTranscriptionUsagePlugin) HandleUsage(context.Context, coreusage.Record) {}
+
+func registerTranscriptionUsageCapture(t *testing.T) *transcriptionUsageCapture {
+	t.Helper()
+	capture := &transcriptionUsageCapture{records: make(chan capturedTranscriptionUsage, 4)}
+	name := t.Name()
+	coreusage.RegisterNamedPlugin(name, capture)
+	t.Cleanup(func() { coreusage.RegisterNamedPlugin(name, noopTranscriptionUsagePlugin{}) })
+	return capture
+}
+
+func waitTranscriptionUsage(t *testing.T, capture *transcriptionUsageCapture) capturedTranscriptionUsage {
+	t.Helper()
+	select {
+	case record := <-capture.records:
+		return record
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for transcription usage record")
+	}
+	return capturedTranscriptionUsage{}
+}
+
+func TestTranscriptionPublishesMetadataOnlyUsage(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Codex.AudioTranscriptionEnabled = true
+	s := dictationServer(t, cfg)
+	capture := registerTranscriptionUsageCapture(t)
+	mockDictation(t, func(w http.ResponseWriter, r *http.Request) {
+		if err := r.ParseMultipartForm(1 << 16); err != nil {
+			t.Error(err)
+			return
+		}
+		defer r.MultipartForm.RemoveAll()
+		if r.FormValue("language") == "deny" {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, "private-vendor-error-body")
+			return
+		}
+		_, _ = io.WriteString(w, `{"text":"ok"}`)
+	})
+
+	b, ct := dictationFixture(t, []byte("synthetic"), map[string]string{"model": "whisper-1"})
+	req := dictationRequest(t, b, ct)
+	req.Header.Set("User-Agent", "transcription-test/1.0")
+	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("success status=%d body=%s", w.Code, w.Body.String())
+	}
+	success := waitTranscriptionUsage(t, capture)
+	if success.endpoint != "POST "+constant.TranscriptionPath || success.requestID == "" || success.userAgent != "transcription-test/1.0" {
+		t.Fatalf("usage metadata endpoint=%q request=%q agent=%q", success.endpoint, success.requestID, success.userAgent)
+	}
+	if success.record.Provider != "codex" || success.record.ExecutorType != "transcription" || success.record.Model != constant.TranscriptionModel || success.record.Alias != "whisper-1" {
+		t.Fatalf("usage identity provider=%q executor=%q model=%q alias=%q", success.record.Provider, success.record.ExecutorType, success.record.Model, success.record.Alias)
+	}
+	if success.record.APIKey != "private-client-key" || success.record.AccessProvider == "" || !success.record.IsNativeKey || success.record.AuthID != "fixture-dictation" {
+		t.Fatalf("usage attribution key=%q provider=%q native=%v auth=%q", success.record.APIKey, success.record.AccessProvider, success.record.IsNativeKey, success.record.AuthID)
+	}
+	if success.record.Failed || success.record.Detail.InputTokens != 0 || success.record.Detail.OutputTokens != 0 || success.record.Detail.TotalTokens != 0 {
+		t.Fatalf("success usage failed=%v detail=%+v", success.record.Failed, success.record.Detail)
+	}
+
+	b, ct = dictationFixture(t, []byte("synthetic"), map[string]string{"model": "gpt-transcribe", "language": "deny"})
+	w = httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, dictationRequest(t, b, ct))
+	if w.Code != http.StatusForbidden {
+		t.Fatalf("failure status=%d body=%s", w.Code, w.Body.String())
+	}
+	failure := waitTranscriptionUsage(t, capture)
+	if !failure.record.Failed || failure.record.Fail.StatusCode != http.StatusForbidden || failure.record.Alias != "gpt-transcribe" {
+		t.Fatalf("failure usage failed=%v status=%d alias=%q", failure.record.Failed, failure.record.Fail.StatusCode, failure.record.Alias)
+	}
+	if strings.Contains(failure.record.Fail.Body, "private-vendor-error-body") {
+		t.Fatalf("usage failure body leaked upstream body: %q", failure.record.Fail.Body)
 	}
 }
 
