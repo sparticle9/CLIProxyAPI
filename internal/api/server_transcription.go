@@ -259,6 +259,8 @@ func (s *Server) transcribe(c *gin.Context) {
 		c.Status(502)
 		return
 	}
+	// Disable net/http's implicit replay of this nonempty upload on transport errors.
+	upstream.GetBody = nil
 	upstream.Header.Set("Authorization", "Bearer "+a.TranscriptionToken())
 	upstream.Header.Set("Content-Type", ct)
 	upstream.Header.Set("Accept", "application/json")
