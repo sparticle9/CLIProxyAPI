@@ -6,15 +6,20 @@ on:
       upstream_ref:
         description: Upstream CPA tag, branch, or commit to rebase the overlay onto
         required: true
-        default: v8.1.12
+        default: v8.1.13
       patch_base_ref:
         description: Original upstream base of the ordered overlay patch series
         required: true
-        default: v8.1.12
+        default: v8.1.13
       patch_branch:
         description: Branch in this repository containing the ordered overlay patch series
         required: true
-        default: optional/audio-transcription-v8.1.12
+        default: optional/audio-transcription-v8.1.13
+      artifact_retention_days:
+        description: Days to retain the no-publish source and image artifacts
+        required: true
+        default: 30
+        type: number
 
 permissions:
   contents: read
@@ -134,7 +139,7 @@ jobs:
         with:
           name: overlay-candidate-input
           path: candidate-bundle/
-          retention-days: 7
+          retention-days: ${{ inputs.artifact_retention_days }}
           if-no-files-found: error
 
   build-image:
@@ -219,7 +224,7 @@ jobs:
         with:
           name: overlay-candidate-image-linux-${{ matrix.arch }}
           path: image-artifact/
-          retention-days: 7
+          retention-days: ${{ inputs.artifact_retention_days }}
           if-no-files-found: error
 
       - name: Summarize candidate image
