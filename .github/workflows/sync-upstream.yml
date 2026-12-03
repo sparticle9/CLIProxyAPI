@@ -20,6 +20,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - name: Checkout fork
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - name: Sync fork or report a conflict
         uses: actions/github-script@v9
         with:
@@ -27,11 +31,15 @@ jobs:
             const { owner, repo } = context.repo;
             const title = 'Upstream sync needs attention';
             try {
-              const response = await github.request('POST /repos/{owner}/{repo}/merge-upstream', {
-                owner, repo, branch: 'main'
-              });
-              core.info(response.data.message);
-              await core.summary.addHeading('Upstream sync').addRaw(response.data.message).write();
+              const { execFileSync } = require('child_process');
+              const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+              git('config', 'user.name', 'sparticle9');
+              git('config', 'user.email', '201596840+sparticle9@users.noreply.github.com');
+              git('fetch', '--no-tags', 'https://github.com/router-for-me/CLIProxyAPI.git', 'main');
+              git('merge', '--no-edit', 'FETCH_HEAD');
+              git('push', 'origin', 'HEAD:refs/heads/main');
+              core.info('Fork main is synchronized with upstream.');
+              await core.summary.addHeading('Upstream sync').addRaw('Fork main is synchronized with upstream.').write();
               const latest = await github.rest.repos.getLatestRelease({ owner: 'router-for-me', repo: 'CLIProxyAPI' });
               const upstream = latest.data.tag_name;
               if (!/^v\d+\.\d+\.\d+$/.test(upstream)) throw new Error('Latest release is not a supported stable version');
