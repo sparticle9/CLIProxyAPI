@@ -14,11 +14,11 @@ on:
       patch_branch:
         description: Branch in this repository containing the ordered overlay patch series
         required: true
-        default: optional/audio-transcription-v8.1.13
+        default: feat/audio-transcription-v8.1.13
       artifact_retention_days:
         description: Days to retain the no-publish source and image artifacts
         required: true
-        default: 30
+        default: 14
         type: number
 
 permissions:
