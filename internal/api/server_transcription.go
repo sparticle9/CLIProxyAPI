@@ -45,8 +45,16 @@ func (s *Server) transcriptionAdmission(customMiddleware bool) gin.HandlerFunc {
 		}
 		reject := func(status int) { closeUnconsumedRequestOnAbort(c); c.AbortWithStatus(status) }
 		cfg := s.handlers.CurrentConfig()
-		if r.URL.EscapedPath() != constant.TranscriptionPath || r.Method != http.MethodPost ||
+		if r.URL.EscapedPath() != constant.TranscriptionPath ||
 			customMiddleware || cfg == nil || !cfg.CodexAudioTranscriptionEnabled {
+			reject(http.StatusNotFound)
+			return
+		}
+		if r.Method == http.MethodOptions {
+			c.Next()
+			return
+		}
+		if r.Method != http.MethodPost {
 			reject(http.StatusNotFound)
 			return
 		}

@@ -287,7 +287,7 @@ func TestTranscriptionRouteAndRuntimeConfig(t *testing.T) {
 	}
 	cfg.Codex.AudioTranscriptionEnabled = false
 	s := dictationServer(t, cfg)
-	for _, tc := range []struct{ method, path string }{{"POST", constant.TranscriptionPath}, {"GET", constant.TranscriptionPath}, {"POST", "/openai/v1/audio/transcriptions"}, {"POST", "/backend-api/transcribe"}} {
+	for _, tc := range []struct{ method, path string }{{"POST", constant.TranscriptionPath}, {"GET", constant.TranscriptionPath}, {"OPTIONS", constant.TranscriptionPath}, {"POST", "/openai/v1/audio/transcriptions"}, {"POST", "/backend-api/transcribe"}} {
 		r := httptest.NewRequest(tc.method, tc.path, nil)
 		w := httptest.NewRecorder()
 		s.Handler().ServeHTTP(w, r)
@@ -298,7 +298,15 @@ func TestTranscriptionRouteAndRuntimeConfig(t *testing.T) {
 	updated := cfg.CloneForRuntime()
 	updated.Codex.AudioTranscriptionEnabled = true
 	s.UpdateClients(updated)
+	preflight := httptest.NewRequest(http.MethodOptions, constant.TranscriptionPath, nil)
+	preflight.Header.Set("Origin", "https://client.example")
+	preflight.Header.Set("Access-Control-Request-Headers", "authorization,content-type")
 	w := httptest.NewRecorder()
+	s.Handler().ServeHTTP(w, preflight)
+	if w.Code != http.StatusNoContent || w.Header().Get("Access-Control-Allow-Origin") == "" || !strings.Contains(w.Header().Get("Access-Control-Allow-Headers"), "Authorization") {
+		t.Fatalf("preflight status=%d origin=%q headers=%q", w.Code, w.Header().Get("Access-Control-Allow-Origin"), w.Header().Get("Access-Control-Allow-Headers"))
+	}
+	w = httptest.NewRecorder()
 	s.Handler().ServeHTTP(w, dictationRequest(t, []byte("not multipart"), "application/json"))
 	if w.Code != 400 {
 		t.Fatalf("reload did not enable route: %d", w.Code)
