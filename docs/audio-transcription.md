@@ -1,9 +1,10 @@
 # Optional Codex completed-file transcription
 
-This overlay targets vanilla CPA v8.1.12 (`1c0d1cd5fea1cb2aeda5a06358bf74ae9277a3cd`).
-It is a separate reviewable feature, not an update to the repository's canonical
-native source or an installed-service deployment. Qualification and remaining
-acceptance work are tracked in [AIG-21](https://linear.app/tianjis/issue/AIG-21).
+This overlay is maintained on `feat/audio-transcription-v8.1.13`. Its patch series
+is based on vanilla CPA v8.1.13 (`2609fdf2c93df26c4178528166f14f9248c4f1b2`).
+The [release workflow](https://github.com/sparticle9/CLIProxyAPI/blob/main/.github/workflows/overlay-candidate.yml)
+replays that series onto the selected upstream release. Building or publishing
+an image does not activate it on a server or qualify a client integration.
 
 ## Enablement and authentication
 
