@@ -25,3 +25,11 @@ revision is never overwritten. Registry lookup errors stop the workflow rather
 than being treated as proof that a tag is unused. GitHub can disable scheduled
 workflows after 60 days without repository activity; check the Actions page if a
 schedule stops. GitHub issue email delivery depends on notification settings.
+
+For fork-owned commits, use the `sparticle9` Git author and committer identity.
+GitHub authentication and Git commit identity are separate settings. In a
+shared clone with multiple remotes, set `user.name=sparticle9` and
+`user.email=201596840+sparticle9@users.noreply.github.com` in the public fork's
+worktree-specific Git config rather than changing the private repository's
+identity. Inspect both author and committer before pushing. Local hooks are not
+transferred to a new clone, so configure and verify the identity there as well.
