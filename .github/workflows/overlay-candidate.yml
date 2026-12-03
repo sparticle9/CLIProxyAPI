@@ -152,7 +152,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-24.04
+            runner: ubuntu-latest
           - arch: arm64
             runner: ubuntu-24.04-arm
     steps:
@@ -193,6 +193,8 @@ jobs:
           platforms: linux/${{ matrix.arch }}
           push: false
           load: true
+          cache-from: type=gha,scope=overlay-audio-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=overlay-audio-${{ matrix.arch }}
           tags: cpa-overlay-audio:candidate-linux-${{ matrix.arch }}
           build-args: |
             VERSION=overlay-candidate

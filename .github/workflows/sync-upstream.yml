@@ -1,0 +1,50 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: '23 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'sparticle9/CLIProxyAPI'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Sync fork or report a conflict
+        uses: actions/github-script@v8
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const title = 'Upstream sync needs attention';
+            try {
+              const response = await github.request('POST /repos/{owner}/{repo}/merge-upstream', {
+                owner, repo, branch: 'main'
+              });
+              core.info(response.data.message);
+              await core.summary.addHeading('Upstream sync').addRaw(response.data.message).write();
+            } catch (error) {
+              const runUrl = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+              const issues = await github.paginate(github.rest.issues.listForRepo, {
+                owner, repo, state: 'open', creator: 'github-actions[bot]', per_page: 100
+              });
+              const existing = issues.find(issue => !issue.pull_request && issue.title === title);
+              const body = `Automatic upstream sync failed (HTTP ${error.status ?? 'unknown'}). ` +
+                `The fork branch was not force-updated. Inspect the [workflow run](${runUrl}) ` +
+                'and resolve the conflict or permission failure before retrying.';
+              if (existing) {
+                core.notice(`Existing issue: ${existing.html_url}`);
+              } else {
+                const created = await github.rest.issues.create({ owner, repo, title, body });
+                core.notice(`Created issue: ${created.data.html_url}`);
+              }
+              core.setFailed(`Upstream sync failed: ${error.message}`);
+            }
