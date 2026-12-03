@@ -84,6 +84,20 @@ type transcriptionUpload struct {
 	contentType, model, publicModel, format string
 }
 
+// Compatibility names select the same Codex route; they never select another provider.
+func transcriptionRoutingModel(model string) (string, bool) {
+	switch model {
+	case "whisper-1", "gpt-transcribe", "gpt-4o-transcribe", "gpt-4o-mini-transcribe":
+		return constant.TranscriptionModel, true
+	default:
+		if strings.Contains(model, "(") || !constant.IsTranscriptionModel(model) {
+			return "", false
+		}
+		// Preserve the credential namespace for auth selection only.
+		return model, true
+	}
+}
+
 // Reframe only the documented fields. Do not spool the audio or forward arbitrary part headers.
 func parseTranscription(r *http.Request) (transcriptionUpload, int) {
 	var u transcriptionUpload
@@ -162,14 +176,12 @@ func parseTranscription(r *http.Request) (transcriptionUpload, int) {
 		switch name {
 		case "model":
 			u.publicModel = val
-			switch val {
-			case "whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-transcribe":
-			default:
-				if strings.Contains(val, "(") || !constant.IsTranscriptionModel(val) {
-					return u, 400
-				}
-				u.model = val
+			model, ok := transcriptionRoutingModel(val)
+			if !ok {
+				return u, 400
 			}
+			u.model = model
+			val = constant.TranscriptionModel
 		case "response_format":
 			if val != "text" && val != "json" {
 				return u, 400

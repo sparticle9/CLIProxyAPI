@@ -123,7 +123,7 @@ func TestTranscriptionMockAndPrivacy(t *testing.T) {
 				}
 				defer file.Close()
 				data, _ := io.ReadAll(file)
-				if h.Filename != "private-filename.wav" || string(data) != "private-audio" || r.FormValue("prompt") != "private-prompt-once" || r.FormValue("model") != "whisper-1" || r.FormValue("stream") != "" {
+				if h.Filename != "private-filename.wav" || string(data) != "private-audio" || r.FormValue("prompt") != "private-prompt-once" || r.FormValue("model") != constant.TranscriptionModel || r.FormValue("stream") != "" {
 					t.Error("multipart field or payload.replace mismatch")
 				}
 				switch r.FormValue("language") {
@@ -378,5 +378,79 @@ func TestTranscriptionAuthCannotSkipBodyPolicy(t *testing.T) {
 	s.Handler().ServeHTTP(w, r)
 	if w.Code != 403 || counter.reads != 0 {
 		t.Fatal("earlier valid client key bypassed body-dependent auth policy")
+	}
+}
+
+func TestTranscriptionModelAliases(t *testing.T) {
+	cases := []struct {
+		model string
+		want  string
+		ok    bool
+	}{
+		{model: "gpt-transcribe", want: constant.TranscriptionModel, ok: true},
+		{model: "whisper-1", want: constant.TranscriptionModel, ok: true},
+		{model: "gpt-4o-transcribe", want: constant.TranscriptionModel, ok: true},
+		{model: "gpt-4o-mini-transcribe", want: constant.TranscriptionModel, ok: true},
+		{model: constant.TranscriptionModel, want: constant.TranscriptionModel, ok: true},
+		{model: "personal/" + constant.TranscriptionModel, want: "personal/" + constant.TranscriptionModel, ok: true},
+		{model: "openai/gpt-transcribe"},
+		{model: "gpt-transcribe(high)"},
+		{model: constant.TranscriptionModel + "(high)"},
+		{model: "chat-model"},
+		{model: ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.model, func(t *testing.T) {
+			b, ct := dictationFixture(t, []byte("synthetic"), map[string]string{"model": tc.model})
+			u, status := parseTranscription(dictationRequest(t, b, ct))
+			if !tc.ok {
+				if status != 400 {
+					t.Fatalf("unsupported selector status=%d", status)
+				}
+				return
+			}
+			if status != 0 || u.model != tc.want || u.publicModel != tc.model {
+				t.Fatalf("selector status=%d route=%q requested=%q", status, u.model, u.publicModel)
+			}
+			r := httptest.NewRequest(http.MethodPost, constant.TranscriptionPath, bytes.NewReader(u.body))
+			r.Header.Set("Content-Type", u.contentType)
+			if err := r.ParseMultipartForm(1 << 16); err != nil {
+				t.Fatal(err)
+			}
+			defer r.MultipartForm.RemoveAll()
+			if got := r.FormValue("model"); got != constant.TranscriptionModel {
+				t.Fatalf("wire model=%q", got)
+			}
+		})
+	}
+}
+
+func TestTranscriptionAliasesUseCodexRoute(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Codex.AudioTranscriptionEnabled = true
+	s := dictationServer(t, cfg)
+	var calls atomic.Int32
+	mockDictation(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if err := r.ParseMultipartForm(1 << 16); err != nil {
+			t.Error(err)
+			return
+		}
+		defer r.MultipartForm.RemoveAll()
+		if r.FormValue("model") != constant.TranscriptionModel || r.Header.Get("Authorization") != "Bearer private-oauth-token" {
+			t.Error("alias did not use the canonical Codex request")
+		}
+		_, _ = io.WriteString(w, `{"text":"ok"}`)
+	})
+	for _, model := range []string{"gpt-transcribe", "whisper-1", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", constant.TranscriptionModel} {
+		t.Run(model, func(t *testing.T) {
+			before := calls.Load()
+			b, ct := dictationFixture(t, []byte("synthetic"), map[string]string{"model": model})
+			w := httptest.NewRecorder()
+			s.Handler().ServeHTTP(w, dictationRequest(t, b, ct))
+			if w.Code != 200 || w.Body.String() != `{"text":"ok"}` || calls.Load() != before+1 {
+				t.Fatalf("status=%d upstream attempts=%d", w.Code, calls.Load()-before)
+			}
+		})
 	}
 }

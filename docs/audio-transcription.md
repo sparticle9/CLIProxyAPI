@@ -30,8 +30,22 @@ Worker permissions and provider credential ownership remain separate concerns.
 
 Send one multipart `file`, optionally with `model`, `language`, `prompt`,
 `temperature`, `response_format` and `stream=false`. The operational model is
-`codex-audio-transcription`; recognized compatibility selectors do not select a
-paid OpenAI transcription API. JSON returns a string `text`; `text` returns
+`codex-audio-transcription`. The endpoint also accepts these compatibility aliases,
+following the speech endpoint's alias-to-route pattern:
+
+| Client selector | Fixed route |
+| --- | --- |
+| `gpt-transcribe` | `codex-audio-transcription` |
+| `whisper-1` | `codex-audio-transcription` |
+| `gpt-4o-transcribe` | `codex-audio-transcription` |
+| `gpt-4o-mini-transcribe` | `codex-audio-transcription` |
+
+All selectors use the same existing Codex OAuth credential selection and canonical
+upstream multipart model. The original client selector remains available to
+payload rules, which run after normalization. Aliases are request names on this
+endpoint, not additional models advertised by `/v1/models`, OpenAI model identities,
+or access to a paid OpenAI transcription API. An optional credential namespace on
+the canonical name remains scoped to auth selection. JSON returns a string `text`; `text` returns
 UTF-8 plain text. Empty transcripts are valid. Streaming, timestamps,
 diarization and other fields are rejected.
 
