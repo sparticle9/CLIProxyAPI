@@ -1,4 +1,6 @@
 name: overlay-candidate-build
+run-name: >-
+  ${{ inputs.publish && format('Audio release {0}-audio.{1} patch {2}', inputs.upstream_ref, inputs.audio_revision, inputs.expected_patch_sha) || format('Audio candidate {0}', inputs.upstream_ref) }}
 
 on:
   workflow_dispatch:
@@ -20,16 +22,33 @@ on:
         required: true
         default: 14
         type: number
+      publish:
+        description: Publish the verified images to GHCR
+        type: boolean
+        default: true
+      audio_revision:
+        description: Overlay release number for the upstream version
+        type: string
+        default: '1'
+      expected_patch_sha:
+        description: Expected feature branch commit (optional for manual runs)
+        type: string
+        required: false
+      expected_upstream_sha:
+        description: Expected upstream release commit (optional for manual runs)
+        type: string
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
-  group: overlay-candidate-${{ inputs.upstream_ref }}-${{ inputs.patch_branch }}
+  group: overlay-candidate-release
   cancel-in-progress: false
 
 env:
   GOTOOLCHAIN: local
+  DOCKER_BUILD_RECORD_RETENTION_DAYS: ${{ inputs.artifact_retention_days }}
 
 jobs:
   replay-and-test:
@@ -50,12 +69,23 @@ jobs:
           UPSTREAM_REF: ${{ inputs.upstream_ref }}
           PATCH_BASE_REF: ${{ inputs.patch_base_ref }}
           PATCH_BRANCH: ${{ inputs.patch_branch }}
+          EXPECTED_PATCH_SHA: ${{ inputs.expected_patch_sha }}
+          EXPECTED_UPSTREAM_SHA: ${{ inputs.expected_upstream_sha }}
+          PUBLISH: ${{ inputs.publish }}
+          AUDIO_REVISION: ${{ inputs.audio_revision }}
         run: |
           set -euo pipefail
+          if [[ "$PUBLISH" == true ]]; then
+            [[ "$UPSTREAM_REF" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            [[ "$AUDIO_REVISION" =~ ^[1-9][0-9]*$ ]]
+          fi
+          [[ -z "$EXPECTED_PATCH_SHA" || "$EXPECTED_PATCH_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ -z "$EXPECTED_UPSTREAM_SHA" || "$EXPECTED_UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]]
           upstream_remote=https://github.com/router-for-me/CLIProxyAPI.git
 
           git fetch --no-tags "$upstream_remote" "$UPSTREAM_REF"
           upstream_sha="$(git rev-parse FETCH_HEAD^{commit})"
+          [[ -z "$EXPECTED_UPSTREAM_SHA" || "$upstream_sha" == "$EXPECTED_UPSTREAM_SHA" ]]
 
           if base_sha="$(git rev-parse --verify "$PATCH_BASE_REF^{commit}" 2>/dev/null)"; then
             :
@@ -66,6 +96,7 @@ jobs:
 
           git fetch origin "+refs/heads/$PATCH_BRANCH:refs/remotes/origin/$PATCH_BRANCH"
           patch_head="$(git rev-parse "refs/remotes/origin/$PATCH_BRANCH^{commit}")"
+          [[ -z "$EXPECTED_PATCH_SHA" || "$patch_head" == "$EXPECTED_PATCH_SHA" ]]
           git merge-base --is-ancestor "$base_sha" "$patch_head"
 
           mapfile -t commits < <(git rev-list --reverse "$base_sha..$patch_head")
@@ -154,7 +185,7 @@ jobs:
           - arch: amd64
             runner: ubuntu-latest
           - arch: arm64
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
     steps:
       - name: Download candidate build inputs
         uses: actions/download-artifact@v8
@@ -201,10 +232,10 @@ jobs:
             COMMIT=${{ env.CANDIDATE_SHA }}
           labels: |
             org.opencontainers.image.revision=${{ env.CANDIDATE_SHA }}
+            org.opencontainers.image.source=https://github.com/sparticle9/CLIProxyAPI
             io.goodhope.overlay-upstream=${{ env.UPSTREAM_SHA }}
             io.goodhope.overlay-patch=${{ env.PATCH_HEAD }}
             io.goodhope.overlay-tree=${{ env.CANDIDATE_TREE }}
-            io.goodhope.publish=false
 
       - name: Save image artifact and inspection receipt
         shell: bash
@@ -243,3 +274,135 @@ jobs:
             echo '- publish: `false`'
             echo '- deploy: `false`'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  publish:
+    name: Publish verified multi-architecture image
+    if: ${{ inputs.publish }}
+    needs: [replay-and-test, build-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download the tested images
+        uses: actions/download-artifact@v8
+        with:
+          pattern: overlay-candidate-image-linux-*
+          path: images
+      - name: Verify image archives and matching source
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, json
+          from pathlib import Path
+          metadata = []
+          for arch in ('amd64', 'arm64'):
+              root = Path('images') / f'overlay-candidate-image-linux-{arch}'
+              archive = root / f'cpa-overlay-linux-{arch}.tar.gz'
+              checksum = (root / f'{archive.name}.sha256').read_text().split()[0]
+              digest = hashlib.sha256()
+              with archive.open('rb') as stream:
+                  for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+                      digest.update(chunk)
+              if digest.hexdigest() != checksum:
+                  raise SystemExit(f'{arch}: archive checksum mismatch')
+              metadata.append(json.loads((root / 'overlay-candidate.json').read_text()))
+          if metadata[0] != metadata[1]:
+              raise SystemExit('platforms have different candidate source metadata')
+          PY
+          for arch in amd64 arm64; do
+            docker load -i "images/overlay-candidate-image-linux-${arch}/cpa-overlay-linux-${arch}.tar.gz"
+            actual="$(docker image inspect "cpa-overlay-audio:candidate-linux-${arch}" --format '{{.Os}}/{{.Architecture}}')"
+            test "$actual" = "linux/${arch}"
+          done
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Authenticate to GHCR
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Check version tags are unused
+        shell: bash
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+          AUDIO_REVISION: ${{ inputs.audio_revision }}
+        run: |
+          set -euo pipefail
+          version="${UPSTREAM_REF}-audio.${AUDIO_REVISION}"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-audio\.[1-9][0-9]*$ ]]
+          image=ghcr.io/sparticle9/cli-proxy-api
+          for tag in "$version" "${version}-amd64" "${version}-arm64"; do
+            if docker buildx imagetools inspect "${image}:${tag}" > /dev/null 2> inspect-error; then
+              echo "Release tag already exists: ${tag}" >&2
+              exit 1
+            elif ! grep -Eqi 'not found|manifest unknown' inspect-error; then
+              echo 'Registry lookup failed; refusing to assume the tag is unused.' >&2
+              cat inspect-error >&2
+              exit 1
+            fi
+          done
+      - name: Publish both images and the versioned manifest
+        shell: bash
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+          AUDIO_REVISION: ${{ inputs.audio_revision }}
+        run: |
+          set -euo pipefail
+          version="${UPSTREAM_REF}-audio.${AUDIO_REVISION}"
+          image=ghcr.io/sparticle9/cli-proxy-api
+          for arch in amd64 arm64; do
+            docker tag "cpa-overlay-audio:candidate-linux-${arch}" "${image}:${version}-${arch}"
+            docker push "${image}:${version}-${arch}"
+          done
+          docker buildx imagetools create --tag "${image}:${version}" \
+            "${image}:${version}-amd64" "${image}:${version}-arm64"
+          docker buildx imagetools inspect --raw "${image}:${version}" > manifest.json
+          python3 - <<'PY'
+          import json
+          manifest = json.load(open('manifest.json'))
+          platforms = {(m.get('platform', {}).get('os'), m.get('platform', {}).get('architecture')) for m in manifest.get('manifests', [])}
+          if not {('linux', 'amd64'), ('linux', 'arm64')} <= platforms:
+              raise SystemExit(f'Manifest is missing required platforms: {platforms}')
+          PY
+          digest="$(docker buildx imagetools inspect "${image}:${version}" | awk '$1 == "Digest:" { print $2; exit }')"
+          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          {
+            echo '### Published image'
+            echo
+            echo "- Version: \`${image}:${version}\`"
+            echo "- Immutable digest: \`${image}@${digest}\`"
+            echo '- Platforms: linux/amd64, linux/arm64'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  report-failure:
+    name: Report overlay failure
+    if: ${{ always() && (needs.replay-and-test.result == 'failure' || needs.build-image.result == 'failure' || needs.publish.result == 'failure') }}
+    needs: [replay-and-test, build-image, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Create or update the failure issue
+        uses: actions/github-script@v9
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const title = 'Audio overlay build or publish needs attention';
+            const run = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const body = `The audio overlay for ${process.env.UPSTREAM_REF} failed during replay, tests, build, or publication. See the [workflow run](${run}). Resolve the error before retrying; existing release tags must not be overwritten.`;
+            const issues = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', creator: 'github-actions[bot]', per_page: 100
+            });
+            const existing = issues.find(issue => !issue.pull_request && issue.title === title);
+            if (existing) {
+              await github.rest.issues.update({ owner, repo, issue_number: existing.number, body });
+            } else {
+              await github.rest.issues.create({ owner, repo, title, body });
+            }
