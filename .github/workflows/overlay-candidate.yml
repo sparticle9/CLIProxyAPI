@@ -1,6 +1,6 @@
 name: overlay-candidate-build
 run-name: >-
-  ${{ inputs.publish && format('Audio release {0}-audio.{1} patch {2}', inputs.upstream_ref, inputs.audio_revision, inputs.expected_patch_sha) || format('Audio candidate {0}', inputs.upstream_ref) }}
+  ${{ inputs.publish && format('Audio release {0}-audio.{1} patch {2} pipeline {3}', inputs.upstream_ref, inputs.audio_revision, inputs.expected_patch_sha, inputs.expected_pipeline_blob) || format('Audio candidate {0}', inputs.upstream_ref) }}
 
 on:
   workflow_dispatch:
@@ -38,6 +38,10 @@ on:
         description: Expected upstream release commit (optional for manual runs)
         type: string
         required: false
+      expected_pipeline_blob:
+        description: Expected build workflow blob (optional for manual runs)
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -49,6 +53,7 @@ concurrency:
 env:
   GOTOOLCHAIN: local
   DOCKER_BUILD_RECORD_RETENTION_DAYS: ${{ inputs.artifact_retention_days }}
+  RELEASE_VERSION: ${{ inputs.publish && format('{0}-audio.{1}', inputs.upstream_ref, inputs.audio_revision) || 'overlay-candidate' }}
 
 jobs:
   replay-and-test:
@@ -71,6 +76,7 @@ jobs:
           PATCH_BRANCH: ${{ inputs.patch_branch }}
           EXPECTED_PATCH_SHA: ${{ inputs.expected_patch_sha }}
           EXPECTED_UPSTREAM_SHA: ${{ inputs.expected_upstream_sha }}
+          EXPECTED_PIPELINE_BLOB: ${{ inputs.expected_pipeline_blob }}
           PUBLISH: ${{ inputs.publish }}
           AUDIO_REVISION: ${{ inputs.audio_revision }}
         run: |
@@ -81,6 +87,8 @@ jobs:
           fi
           [[ -z "$EXPECTED_PATCH_SHA" || "$EXPECTED_PATCH_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ -z "$EXPECTED_UPSTREAM_SHA" || "$EXPECTED_UPSTREAM_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ -z "$EXPECTED_PIPELINE_BLOB" || "$EXPECTED_PIPELINE_BLOB" =~ ^[0-9a-f]{40}$ ]]
+          [[ -z "$EXPECTED_PIPELINE_BLOB" || "$(git rev-parse HEAD:.github/workflows/overlay-candidate.yml)" == "$EXPECTED_PIPELINE_BLOB" ]]
           upstream_remote=https://github.com/router-for-me/CLIProxyAPI.git
 
           git fetch --no-tags "$upstream_remote" "$UPSTREAM_REF"
@@ -228,14 +236,23 @@ jobs:
           cache-to: type=gha,mode=max,scope=overlay-audio-${{ matrix.arch }}
           tags: cpa-overlay-audio:candidate-linux-${{ matrix.arch }}
           build-args: |
-            VERSION=overlay-candidate
+            VERSION=${{ env.RELEASE_VERSION }}
             COMMIT=${{ env.CANDIDATE_SHA }}
           labels: |
             org.opencontainers.image.revision=${{ env.CANDIDATE_SHA }}
             org.opencontainers.image.source=https://github.com/sparticle9/CLIProxyAPI
+            org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
             io.goodhope.overlay-upstream=${{ env.UPSTREAM_SHA }}
             io.goodhope.overlay-patch=${{ env.PATCH_HEAD }}
             io.goodhope.overlay-tree=${{ env.CANDIDATE_TREE }}
+
+      - name: Check image version on its native architecture
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="$(docker run --rm --network none --entrypoint /CLIProxyAPI/CLIProxyAPI \
+            'cpa-overlay-audio:candidate-linux-${{ matrix.arch }}' --help 2>&1)"
+          [[ "$output" == *"CLIProxyAPI Version: ${RELEASE_VERSION},"* ]]
 
       - name: Save image artifact and inspection receipt
         shell: bash

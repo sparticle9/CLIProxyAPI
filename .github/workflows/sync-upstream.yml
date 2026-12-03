@@ -46,11 +46,12 @@ jobs:
               const upstreamSha = (await github.rest.repos.getCommit({ owner: 'router-for-me', repo: 'CLIProxyAPI', ref: upstream })).data.sha;
               const branch = 'feat/audio-transcription-v8.1.13';
               const patch = (await github.rest.repos.getBranch({ owner, repo, branch })).data.commit.sha;
+              const pipeline = git('rev-parse', 'HEAD:.github/workflows/overlay-candidate.yml');
               const prefix = `Audio release ${upstream}-audio.`;
               const previous = await github.rest.actions.listWorkflowRuns({ owner, repo, workflow_id: 'overlay-candidate.yml', per_page: 100 });
               const runs = previous.data.workflow_runs;
-              if (runs.some(run => (run.display_title || '').startsWith(prefix) && (run.display_title || '').endsWith(` patch ${patch}`))) {
-                core.info('This upstream release and patch head have already been attempted.');
+              if (runs.some(run => (run.display_title || '').startsWith(prefix) && (run.display_title || '').endsWith(` patch ${patch} pipeline ${pipeline}`))) {
+                core.info('This upstream release, patch head and build workflow have already been attempted.');
                 return;
               }
               if (runs.some(run => (run.display_title || '').startsWith('Audio release ') && run.status !== 'completed')) {
@@ -67,7 +68,7 @@ jobs:
                 owner, repo, workflow_id: 'overlay-candidate.yml', ref: 'main',
                 inputs: { upstream_ref: upstream, patch_base_ref: 'v8.1.13', patch_branch: branch,
                   artifact_retention_days: '14', publish: 'true', audio_revision: revision,
-                  expected_patch_sha: patch, expected_upstream_sha: upstreamSha }
+                  expected_patch_sha: patch, expected_upstream_sha: upstreamSha, expected_pipeline_blob: pipeline }
               });
               core.info(`Dispatched ${upstream}-audio.${revision} for the current patch head.`);
             } catch (error) {
