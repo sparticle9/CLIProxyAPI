@@ -1,0 +1,238 @@
+name: overlay-candidate-build
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: Upstream CPA tag, branch, or commit to rebase the overlay onto
+        required: true
+        default: v8.1.12
+      patch_base_ref:
+        description: Original upstream base of the ordered overlay patch series
+        required: true
+        default: v8.1.12
+      patch_branch:
+        description: Branch in this repository containing the ordered overlay patch series
+        required: true
+        default: optional/audio-transcription-v8.1.12
+
+permissions:
+  contents: read
+
+concurrency:
+  group: overlay-candidate-${{ inputs.upstream_ref }}-${{ inputs.patch_branch }}
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: local
+
+jobs:
+  replay-and-test:
+    name: Replay overlay and test candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout patch repository
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Replay ordered overlay patches
+        shell: bash
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref }}
+          PATCH_BASE_REF: ${{ inputs.patch_base_ref }}
+          PATCH_BRANCH: ${{ inputs.patch_branch }}
+        run: |
+          set -euo pipefail
+          upstream_remote=https://github.com/router-for-me/CLIProxyAPI.git
+
+          git fetch --no-tags "$upstream_remote" "$UPSTREAM_REF"
+          upstream_sha="$(git rev-parse FETCH_HEAD^{commit})"
+
+          if base_sha="$(git rev-parse --verify "$PATCH_BASE_REF^{commit}" 2>/dev/null)"; then
+            :
+          else
+            git fetch --no-tags "$upstream_remote" "$PATCH_BASE_REF"
+            base_sha="$(git rev-parse FETCH_HEAD^{commit})"
+          fi
+
+          git fetch origin "+refs/heads/$PATCH_BRANCH:refs/remotes/origin/$PATCH_BRANCH"
+          patch_head="$(git rev-parse "refs/remotes/origin/$PATCH_BRANCH^{commit}")"
+          git merge-base --is-ancestor "$base_sha" "$patch_head"
+
+          mapfile -t commits < <(git rev-list --reverse "$base_sha..$patch_head")
+          if (( ${#commits[@]} == 0 )); then
+            echo "overlay patch series is empty" >&2
+            exit 1
+          fi
+
+          git switch --detach "$upstream_sha"
+          for commit in "${commits[@]}"; do
+            git -c user.name='overlay-candidate-builder' \
+                -c user.email='overlay-candidate-builder@localhost' \
+                cherry-pick -x "$commit"
+          done
+
+          candidate_sha="$(git rev-parse HEAD)"
+          candidate_tree="$(git rev-parse 'HEAD^{tree}')"
+          mkdir -p candidate-bundle
+          git range-diff "$base_sha..$patch_head" "$upstream_sha..$candidate_sha" \
+            > candidate-bundle/overlay-range-diff.txt || true
+
+          UPSTREAM_SHA="$upstream_sha" BASE_SHA="$base_sha" PATCH_HEAD="$patch_head" \
+          CANDIDATE_SHA="$candidate_sha" CANDIDATE_TREE="$candidate_tree" \
+          PATCH_COUNT="${#commits[@]}" python3 - <<'PY'
+          import json, os
+          metadata = {
+              'schema_version': 1,
+              'upstream_ref': os.environ['UPSTREAM_REF'],
+              'upstream_sha': os.environ['UPSTREAM_SHA'],
+              'patch_base_ref': os.environ['PATCH_BASE_REF'],
+              'patch_base_sha': os.environ['BASE_SHA'],
+              'patch_branch': os.environ['PATCH_BRANCH'],
+              'patch_head': os.environ['PATCH_HEAD'],
+              'patch_count': int(os.environ['PATCH_COUNT']),
+              'candidate_sha': os.environ['CANDIDATE_SHA'],
+              'candidate_tree': os.environ['CANDIDATE_TREE'],
+              'publish': False,
+              'deploy': False,
+          }
+          with open('candidate-bundle/overlay-candidate.json', 'w', encoding='utf-8') as handle:
+              json.dump(metadata, handle, indent=2, sort_keys=True)
+              handle.write('\n')
+          PY
+
+          cat candidate-bundle/overlay-candidate.json
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Run focused transcription tests
+        run: go test -race -run 'Transcription' ./internal/api ./internal/runtime/executor ./sdk/api/handlers ./sdk/cliproxy
+
+      - name: Build candidate server
+        run: go build -o "$RUNNER_TEMP/cli-proxy-api" ./cmd/server
+
+      - name: Package immutable candidate source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git archive --format=tar.gz --prefix=candidate/ \
+            -o candidate-bundle/overlay-candidate-src.tar.gz HEAD
+          sha256sum candidate-bundle/overlay-candidate-src.tar.gz \
+            > candidate-bundle/overlay-candidate-src.tar.gz.sha256
+          ls -lh candidate-bundle
+
+      - name: Upload candidate build inputs
+        uses: actions/upload-artifact@v7
+        with:
+          name: overlay-candidate-input
+          path: candidate-bundle/
+          retention-days: 7
+          if-no-files-found: error
+
+  build-image:
+    name: Build linux/${{ matrix.arch }} image (no publish)
+    needs: replay-and-test
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Download candidate build inputs
+        uses: actions/download-artifact@v8
+        with:
+          name: overlay-candidate-input
+          path: candidate-input
+
+      - name: Extract immutable candidate source
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p candidate-src
+          tar -xzf candidate-input/overlay-candidate-src.tar.gz -C candidate-src
+          test -f candidate-src/candidate/go.mod
+          cat candidate-input/overlay-candidate.json
+
+      - name: Read candidate metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import json
+          with open('candidate-input/overlay-candidate.json', encoding='utf-8') as handle:
+              metadata = json.load(handle)
+          for key in ('candidate_sha', 'upstream_sha', 'patch_head', 'candidate_tree'):
+              print(f"{key.upper()}={metadata[key]}")
+          PY
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build image locally without publishing
+        uses: docker/build-push-action@v7
+        with:
+          context: candidate-src/candidate
+          platforms: linux/${{ matrix.arch }}
+          push: false
+          load: true
+          tags: cpa-overlay-audio:candidate-linux-${{ matrix.arch }}
+          build-args: |
+            VERSION=overlay-candidate
+            COMMIT=${{ env.CANDIDATE_SHA }}
+          labels: |
+            org.opencontainers.image.revision=${{ env.CANDIDATE_SHA }}
+            io.goodhope.overlay-upstream=${{ env.UPSTREAM_SHA }}
+            io.goodhope.overlay-patch=${{ env.PATCH_HEAD }}
+            io.goodhope.overlay-tree=${{ env.CANDIDATE_TREE }}
+            io.goodhope.publish=false
+
+      - name: Save image artifact and inspection receipt
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_ref="cpa-overlay-audio:candidate-linux-${{ matrix.arch }}"
+          mkdir -p image-artifact
+          docker image inspect "$image_ref" > image-artifact/image-inspect.json
+          docker save "$image_ref" | gzip -1 > "image-artifact/cpa-overlay-linux-${{ matrix.arch }}.tar.gz"
+          sha256sum "image-artifact/cpa-overlay-linux-${{ matrix.arch }}.tar.gz" \
+            > "image-artifact/cpa-overlay-linux-${{ matrix.arch }}.tar.gz.sha256"
+          cp candidate-input/overlay-candidate.json image-artifact/
+          cp candidate-input/overlay-range-diff.txt image-artifact/
+          ls -lh image-artifact
+          cat "image-artifact/cpa-overlay-linux-${{ matrix.arch }}.tar.gz.sha256"
+
+      - name: Upload image artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: overlay-candidate-image-linux-${{ matrix.arch }}
+          path: image-artifact/
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Summarize candidate image
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo '### Overlay candidate image (not published)'
+            echo
+            echo '- platform: `linux/${{ matrix.arch }}`'
+            echo '- image reference: `cpa-overlay-audio:candidate-linux-${{ matrix.arch }}`'
+            echo '- artifact: `overlay-candidate-image-linux-${{ matrix.arch }}`'
+            echo '- compressed image SHA256: `'"$(cat "image-artifact/cpa-overlay-linux-${{ matrix.arch }}.tar.gz.sha256" | awk '{print $1}')"'`'
+            echo '- publish: `false`'
+            echo '- deploy: `false`'
+          } >> "$GITHUB_STEP_SUMMARY"
