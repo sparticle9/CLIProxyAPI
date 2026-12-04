@@ -1,10 +1,6 @@
 name: Sync upstream
 
 on:
-  schedule:
-    - cron: '23 3 * * *'
-    # A second opportunity if GitHub delays or drops the first scheduled event.
-    - cron: '23 5 * * *'
   workflow_dispatch:
 
 permissions:
