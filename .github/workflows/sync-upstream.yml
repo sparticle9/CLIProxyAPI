@@ -111,7 +111,7 @@ jobs:
               const revision = String(Math.max(0, ...revisions, ...tagRevisions) + 1);
               await github.rest.actions.createWorkflowDispatch({
                 owner, repo, workflow_id: 'overlay-candidate.yml', ref: 'main',
-                inputs: { upstream_ref: upstream, patch_base_ref: 'v8.1.13', patch_branch: branch,
+                inputs: { upstream_ref: upstream, patch_base_ref: 'v8.1.19', patch_branch: branch,
                   artifact_retention_days: '14', publish: 'true', audio_revision: revision,
                   expected_patch_sha: patch, expected_upstream_sha: upstreamSha, expected_pipeline_blob: pipeline }
               });
