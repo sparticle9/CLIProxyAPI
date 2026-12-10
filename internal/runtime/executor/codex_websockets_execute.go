@@ -18,6 +18,9 @@ import (
 )
 
 func (e *CodexWebsocketsExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	if opts.ReservedTranscription(req) {
+		return cliproxyexecutor.Response{}, statusErr{code: 400, msg: "dictation requires POST /v1/audio/transcriptions"}
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}

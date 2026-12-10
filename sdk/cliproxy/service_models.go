@@ -356,6 +356,7 @@ func (s *Service) registerModelsForAuthWithConfigAndCache(ctx context.Context, c
 	}
 	models = applyExcludedModels(models, excluded)
 	models = applyOAuthModelAliasForAuth(cfg, provider, authKind, a.Attributes, models)
+	models = appendCodexTranscriptionModel(cfg, provider, a, models, excluded)
 	if ctx.Err() != nil {
 		return true
 	}

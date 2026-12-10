@@ -181,6 +181,8 @@ type Service struct {
 	antigravityRemovedEpochs      map[string]antigravityRemovedEpochEntry
 	antigravitySnapshotsClosed    bool
 	antigravitySuppressionOwner   atomic.Uint64
+
+	transcriptionWasEnabled bool // guarded by configRuntimeMu
 }
 
 // SetResultPolicy sets an execution result policy on the underlying core auth manager.

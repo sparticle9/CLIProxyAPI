@@ -466,6 +466,15 @@ func (h *BaseAPIHandler) executeStreamWithAuthManager(ctx context.Context, handl
 }
 
 func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context, entryProtocol, exitProtocol, modelName string, rawJSON []byte, alt string, allowImageModel bool, execOptions modelExecutionOptions) (<-chan []byte, http.Header, <-chan *interfaces.ErrorMessage) {
+	bad := func(err *interfaces.ErrorMessage) (<-chan []byte, http.Header, <-chan *interfaces.ErrorMessage) {
+		ch := make(chan *interfaces.ErrorMessage, 1)
+		ch <- err
+		close(ch)
+		return nil, nil, ch
+	}
+	if err := rejectTranscription(entryProtocol, modelName, alt, privateExecutionMetadata(exitProtocol, execOptions)); err != nil {
+		return bad(err)
+	}
 	originalRequestedModel := modelName
 	// Speech-only models are reachable solely through the speech entry protocol.
 	execOptions.AllowSpeechModel = isModelExecutionSpeechProtocol(entryProtocol)
@@ -476,6 +485,9 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		if !preparedRoute {
 			routeDecision = h.applyModelRouter(ctx, entryProtocol, modelName, rawJSON, true, alt, execOptions)
 		}
+	}
+	if err := rejectTranscription("", routeDecision.Model, ""); err != nil {
+		return bad(err)
 	}
 	responseProtocol := modelExecutionResponseProtocol(entryProtocol, exitProtocol)
 	if errMsg := validateNativeInteractionsExecution(entryProtocol, execOptions, routeDecision); errMsg != nil {

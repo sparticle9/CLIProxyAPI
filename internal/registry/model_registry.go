@@ -2338,7 +2338,7 @@ func (r *ModelRegistry) GetFirstAvailableModel(handlerType string) (string, erro
 
 	// Find the first model with available clients
 	for _, model := range models {
-		if model.ID == "" {
+		if model.ID == "" || isTranscriptionModelInfo(model) {
 			continue
 		}
 		if count := r.GetModelCount(model.ID); count > 0 {

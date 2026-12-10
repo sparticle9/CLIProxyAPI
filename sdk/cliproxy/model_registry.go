@@ -64,6 +64,8 @@ type modelRegistrationFence struct {
 	disabled                  bool
 	authKind                  string
 	attributes                map[string]string
+
+	audio transcriptionFence
 }
 
 func newModelRegistrationFence(a *coreauth.Auth, cfg *config.Config) modelRegistrationFence {
@@ -92,6 +94,8 @@ func newModelRegistrationFence(a *coreauth.Auth, cfg *config.Config) modelRegist
 		disabled:          a.Disabled || a.Status == coreauth.StatusDisabled,
 		authKind:          a.AuthKind(),
 		attributes:        maps.Clone(a.Attributes),
+
+		audio: newTranscriptionFence(a, cfg),
 	}
 }
 
@@ -106,6 +110,7 @@ func (f modelRegistrationFence) withAuth(a *coreauth.Auth) modelRegistrationFenc
 	next.globalExclusions = f.globalExclusions
 	next.fallbackExclusionProvider = f.fallbackExclusionProvider
 	next.registryEpoch = f.registryEpoch
+	next.audio.enabled = f.audio.enabled
 	return next
 }
 
@@ -145,9 +150,17 @@ func (f modelRegistrationFence) publishUnregister(s *Service, authID string) boo
 
 func (f modelRegistrationFence) publishIfCurrent(s *Service, authID string, publish func() bool) bool {
 	publishWithConfig := func() bool {
-		if s != nil && !f.disabled && f.authKind != coreauth.AuthKindAPIKey && strings.TrimSpace(f.attributes["excluded_models"]) == "" {
+		codex := f.isCodexOAuthForTranscription()
+		inherited := !f.disabled && f.authKind != coreauth.AuthKindAPIKey && strings.TrimSpace(f.attributes["excluded_models"]) == ""
+		if s != nil && (codex || inherited) {
 			s.cfgMu.RLock()
 			defer s.cfgMu.RUnlock()
+			if !f.transcriptionConfigCurrentLocked(s) {
+				return false
+			}
+			if !inherited {
+				return publish()
+			}
 			// Match the watcher's normalization so no-op and unrelated reloads do not
 			// discard work. A real change always schedules a replacement: the watcher
 			// redispatches affected auths, and applyConfigRuntime re-registers every
@@ -167,6 +180,9 @@ func (f modelRegistrationFence) publishIfCurrent(s *Service, authID string, publ
 	}
 	if s == nil || s.coreManager == nil {
 		return publishWithConfig()
+	}
+	if handled, ok := f.publishTranscriptionIfCurrent(s, authID, publishWithConfig); handled {
+		return ok
 	}
 	return s.coreManager.PublishIfRegistrationCurrent(authID, f.registrationEpoch, f.prefix, f.provider, f.disabled, f.authKind, f.attributes, publishWithConfig)
 }

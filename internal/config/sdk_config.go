@@ -36,6 +36,8 @@ type SDKConfig struct {
 	// preserve the corresponding v8 paths instead of serializing this metadata.
 	OAuthOnlyFields map[string]bool `yaml:"-" json:"-"`
 
+	CodexAudioTranscriptionEnabled bool `yaml:"-" json:"-"`
+
 	// CodexResponseSteering mirrors the provider-wide runtime setting for API handlers.
 	CodexResponseSteering bool `yaml:"-" json:"-"`
 
