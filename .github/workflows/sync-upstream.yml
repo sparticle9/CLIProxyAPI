@@ -31,11 +31,8 @@ jobs:
             try {
               const { execFileSync } = require('child_process');
               const git = (...args) => execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-              git('config', 'user.name', 'sparticle9');
-              git('config', 'user.email', '201596840+sparticle9@users.noreply.github.com');
-              git('fetch', '--no-tags', 'https://github.com/router-for-me/CLIProxyAPI.git', 'main');
-              git('merge', '--no-edit', 'FETCH_HEAD');
-              git('push', 'origin', 'HEAD:refs/heads/main');
+              await github.rest.repos.mergeUpstream({ owner, repo, branch: 'main' });
+              git('fetch', '--no-tags', 'origin', '+refs/heads/main:refs/remotes/origin/main');
               core.info('Fork main is synchronized with upstream.');
               await core.summary.addHeading('Upstream sync').addRaw('Fork main is synchronized with upstream.').write();
               const latest = await github.rest.repos.getLatestRelease({ owner: 'router-for-me', repo: 'CLIProxyAPI' });
@@ -44,7 +41,7 @@ jobs:
               const upstreamSha = (await github.rest.repos.getCommit({ owner: 'router-for-me', repo: 'CLIProxyAPI', ref: upstream })).data.sha;
               const branch = 'feat/audio-transcription-v8.1.13';
               const patch = (await github.rest.repos.getBranch({ owner, repo, branch })).data.commit.sha;
-              const pipeline = git('rev-parse', 'HEAD:.github/workflows/overlay-candidate.yml');
+              const pipeline = git('rev-parse', 'refs/remotes/origin/main:.github/workflows/overlay-candidate.yml');
               const prefix = `Audio release ${upstream}-audio.`;
               const previous = await github.rest.actions.listWorkflowRuns({ owner, repo, workflow_id: 'overlay-candidate.yml', per_page: 100 });
               const runs = previous.data.workflow_runs;
@@ -111,7 +108,7 @@ jobs:
               const revision = String(Math.max(0, ...revisions, ...tagRevisions) + 1);
               await github.rest.actions.createWorkflowDispatch({
                 owner, repo, workflow_id: 'overlay-candidate.yml', ref: 'main',
-                inputs: { upstream_ref: upstream, patch_base_ref: 'v8.1.19', patch_branch: branch,
+                inputs: { upstream_ref: upstream, patch_base_ref: 'v8.1.38', patch_branch: branch,
                   artifact_retention_days: '14', publish: 'true', audio_revision: revision,
                   expected_patch_sha: patch, expected_upstream_sha: upstreamSha, expected_pipeline_blob: pipeline }
               });

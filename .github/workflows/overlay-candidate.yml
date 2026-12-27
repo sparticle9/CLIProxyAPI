@@ -8,11 +8,11 @@ on:
       upstream_ref:
         description: Upstream CPA tag, branch, or commit to rebase the overlay onto
         required: true
-        default: v8.1.19
+        default: v8.1.38
       patch_base_ref:
         description: Original upstream base of the ordered overlay patch series
         required: true
-        default: v8.1.19
+        default: v8.1.38
       patch_branch:
         description: Branch in this repository containing the ordered overlay patch series
         required: true
