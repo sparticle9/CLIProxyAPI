@@ -20,6 +20,9 @@ import (
 )
 
 func (e *CodexWebsocketsExecutor) ExecuteStream(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (_ *cliproxyexecutor.StreamResult, err error) {
+	if opts.ReservedTranscription(req) {
+		return nil, statusErr{code: 400, msg: "dictation requires POST /v1/audio/transcriptions"}
+	}
 	authID := ""
 	if auth != nil {
 		authID = auth.ID

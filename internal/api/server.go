@@ -155,9 +155,6 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 			log.WithError(errDisableTrustedProxies).Error("failed to disable trusted proxy handling")
 		}
 	}
-	if optionState.engineConfigurator != nil {
-		optionState.engineConfigurator(engine)
-	}
 
 	wd, err := os.Getwd()
 	if err != nil {
@@ -182,6 +179,7 @@ func NewServer(cfg *config.Config, authManager *auth.Manager, accessManager *sdk
 		pluginHost:                   optionState.pluginHost,
 		exampleAPIKeySafeModeEnabled: optionState.exampleAPIKeySafeMode,
 	}
+	s.registerTranscriptionRoutes(engine, optionState)
 
 	// Resolve the interceptor host once so startup and reload share the same
 	// wiring. A caller-provided host keeps interceptor dispatch and capability

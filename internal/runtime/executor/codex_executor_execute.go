@@ -118,6 +118,9 @@ func (e *CodexExecutor) shouldCompactCompatResponsesTrigger(isCompat bool, req c
 }
 
 func (e *CodexExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (resp cliproxyexecutor.Response, err error) {
+	if opts.ReservedTranscription(req) {
+		return cliproxyexecutor.Response{}, statusErr{code: 400, msg: "dictation requires POST /v1/audio/transcriptions"}
+	}
 	ctx = e.withCodexExtraUserAgents(ctx)
 	if codexvideo.File(ctx) == nil {
 		return e.executeTurn(ctx, auth, req, opts, nil)
