@@ -5,6 +5,7 @@ import (
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/constant"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/modelconfig"
 	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
@@ -67,7 +68,12 @@ func (s *Service) syncTranscriptionModelRegistration(ctx, registrationCtx contex
 
 func appendCodexTranscriptionModel(cfg *config.Config, provider string, a *coreauth.Auth, models []*ModelInfo, excluded []string) []*ModelInfo {
 	if provider == "codex" && cfg != nil && cfg.Codex.AudioTranscriptionEnabled && !cfg.Home.Enabled && a.TranscriptionToken() != "" {
-		models = append(models, applyExcludedModels([]*ModelInfo{{
+		for _, pattern := range config.NormalizeExcludedModels(excluded) {
+			if modelconfig.MatchExcludedModelPattern(pattern, constant.TranscriptionModel) {
+				return models
+			}
+		}
+		models = append(models, &ModelInfo{
 			ID:                        constant.TranscriptionModel,
 			Object:                    "model",
 			OwnedBy:                   "openai",
@@ -75,7 +81,7 @@ func appendCodexTranscriptionModel(cfg *config.Config, provider string, a *corea
 			DisplayName:               "Codex OAuth Dictation",
 			SupportedInputModalities:  []string{"audio"},
 			SupportedOutputModalities: []string{"text"},
-		}}, excluded)...)
+		})
 	}
 	return models
 }

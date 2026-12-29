@@ -96,3 +96,24 @@ func TestTranscriptionCredentialEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestTranscriptionModelExclusionPatterns(t *testing.T) {
+	cfg := &config.Config{}
+	cfg.Codex.AudioTranscriptionEnabled = true
+	a := &auth.Auth{Provider: "codex", Metadata: map[string]any{"access_token": "fixture-original"}}
+	for _, tc := range []struct {
+		name     string
+		excluded []string
+		want     int
+	}{
+		{"allowed", []string{"other*"}, 1},
+		{"exact", []string{constant.TranscriptionModel}, 0},
+		{"normalized wildcard", []string{"  CODEX-AUDIO-*  "}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := len(appendCodexTranscriptionModel(cfg, "codex", a, nil, tc.excluded)); got != tc.want {
+				t.Fatalf("registered %d transcription models, want %d", got, tc.want)
+			}
+		})
+	}
+}
