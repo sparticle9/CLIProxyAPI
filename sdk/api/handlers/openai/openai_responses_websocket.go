@@ -489,12 +489,17 @@ func truncateWebsocketCloseReason(reason string, maxBytes int) string {
 }
 
 func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Context, baseReq *http.Request, payload []byte, requestModelName string, updateRequestContext bool) (string, *interfaces.ErrorMessage) {
-	if h == nil || h.AccessManager == nil {
-		return "", nil
-	}
 	sourceReq := baseReq
 	if sourceReq == nil && c != nil {
 		sourceReq = c.Request
+	}
+	if h == nil || h.AccessManager == nil {
+		if sourceReq != nil {
+			if _, scoped, _ := handlers.GatewayCallerForAuthenticatedPrincipal(sourceReq.Context(), "", ""); scoped {
+				return "", &interfaces.ErrorMessage{StatusCode: http.StatusUnauthorized, Error: errors.New("gateway credential unavailable during websocket session")}
+			}
+		}
+		return "", nil
 	}
 	if sourceReq == nil {
 		return "", nil
@@ -532,11 +537,20 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 		}
 	}
 	if result == nil {
+		if _, scoped, _ := handlers.GatewayCallerForAuthenticatedPrincipal(req.Context(), "", ""); scoped {
+			return "", &interfaces.ErrorMessage{StatusCode: http.StatusUnauthorized, Error: errors.New("gateway credential unavailable during websocket session")}
+		}
 		return "", nil
 	}
+	principal := result.Principal
+	if caller, scoped, errScope := handlers.GatewayCallerForAuthenticatedPrincipal(req.Context(), principal, result.Provider); errScope != nil {
+		return "", &interfaces.ErrorMessage{StatusCode: http.StatusUnauthorized, Error: errScope}
+	} else if scoped {
+		principal = caller
+	}
 	if c != nil && updateRequestContext {
-		c.Set("userApiKey", result.Principal)
-		c.Set(handlers.WebsocketCallerScopeKey, session.CallerScope(result.Principal))
+		c.Set("userApiKey", principal)
+		c.Set(handlers.WebsocketCallerScopeKey, session.CallerScope(principal))
 		c.Set("accessProvider", result.Provider)
 		if len(result.Metadata) > 0 {
 			c.Set("accessMetadata", result.Metadata)
@@ -544,13 +558,13 @@ func (h *OpenAIResponsesAPIHandler) authenticateResponsesWebsocketTurn(c *gin.Co
 			c.Set("accessMetadata", nil)
 		}
 		if c.Request != nil {
-			reqCtx := usage.WithAPIKey(c.Request.Context(), result.Principal)
+			reqCtx := usage.WithAPIKey(c.Request.Context(), principal)
 			reqCtx = usage.WithAccessProvider(reqCtx, result.Provider)
 			reqCtx = usage.WithIsNativeKey(reqCtx, usage.IsNativeAccessProvider(result.Provider))
 			c.Request = c.Request.WithContext(reqCtx)
 		}
 	}
-	return result.Principal, nil
+	return principal, nil
 }
 
 // ResponsesWebsocket handles websocket requests for /v1/responses.

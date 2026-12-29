@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/textproto"
+	"os"
 	"path"
 	"strconv"
 	"strings"
@@ -33,7 +34,7 @@ func (s *Server) registerTranscriptionRoutes(engine *gin.Engine, optionState *se
 	if optionState.engineConfigurator != nil {
 		optionState.engineConfigurator(engine)
 	}
-	engine.POST(constant.TranscriptionPath, s.maxRequestBodyBytesMiddleware(), corsMiddleware(), s.exampleAPIKeySafeModeMiddleware(), s.transcriptionAuthMiddleware(), s.transcribe)
+	engine.POST(constant.TranscriptionPath, s.maxRequestBodyBytesMiddleware(), corsMiddleware(), s.exampleAPIKeySafeModeMiddleware(), s.transcriptionAuthMiddleware(), gatewayCallerScope(os.Getenv("CPA_GATEWAY_TRUSTED_KEY")), s.transcribe)
 
 	// Avoid Gin's implicit 307 replay of a private POST from the trailing-slash spelling.
 	engine.POST(constant.TranscriptionPath+"/", func(c *gin.Context) { c.AbortWithStatus(http.StatusNotFound) })

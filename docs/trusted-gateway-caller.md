@@ -11,8 +11,11 @@ For every `/v1` request using the dedicated key, send exactly one
 `X-Ghai-Caller` header containing 64 lowercase hexadecimal characters. The
 server accepts it only from the built-in inline-key provider with that key in
 the Bearer Authorization header, removes it before request execution, and
-uses the resulting gateway-qualified caller identity for video ownership and
-session-related metadata. Other authenticated callers cannot supply the
+uses the resulting gateway-qualified caller identity for video ownership,
+session-related metadata, and realtime ownership. WebSocket turns reauthenticate
+the credential and retain the validated caller identity. The gateway key is
+rejected by `/v1/tunnel`, whose key-based realms cannot represent delegated
+callers. Other authenticated callers cannot supply the
 header. Missing or invalid headers fail closed for the gateway key. Ordinary
 keys and requests without this header keep their existing behavior.
 

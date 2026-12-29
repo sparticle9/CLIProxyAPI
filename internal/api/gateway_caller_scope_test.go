@@ -13,6 +13,7 @@ import (
 	"github.com/gin-gonic/gin"
 	configaccess "github.com/router-for-me/CLIProxyAPI/v8/internal/access/config_access"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/codexvideo"
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
@@ -51,6 +52,98 @@ func TestGatewayCallerScopeWithAccessAuthentication(t *testing.T) {
 	}
 	if got := request("invalid", strings.Repeat("a", 64)); got.Code != 401 {
 		t.Fatalf("invalid credential status = %d", got.Code)
+	}
+}
+
+func TestGatewayScopeCoversRealtimeRoutesAndClientSecrets(t *testing.T) {
+	t.Setenv("CPA_GATEWAY_TRUSTED_KEY", "test-key")
+	server := newTestServer(t)
+	caller := strings.Repeat("a", 64)
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/v1/realtime"}, {http.MethodPost, "/v1/realtime"},
+		{http.MethodPost, "/v1/realtime/calls"}, {http.MethodGet, "/v1/realtime/calls/id"},
+		{http.MethodPost, "/v1/realtime/client_secrets"}, {http.MethodPost, "/v1/realtime/sessions"},
+		{http.MethodPost, "/v1/realtime/transcription_sessions"}, {http.MethodGet, "/v1/realtime/translations"},
+		{http.MethodPost, "/v1/realtime/translations"}, {http.MethodPost, "/v1/realtime/translations/client_secrets"},
+		{http.MethodPost, "/v1/realtime/calls/id/hangup"}, {http.MethodPost, "/v1/realtime/calls/id/accept"},
+		{http.MethodPost, "/v1/realtime/calls/id/reject"}, {http.MethodPost, "/v1/realtime/calls/id/refer"},
+		{http.MethodPost, "/backend-api/codex/responses"}, {http.MethodGet, "/backend-api/codex/responses"},
+		{http.MethodPost, "/openai/v1/videos"}, {http.MethodGet, "/muse-code/models"}, {http.MethodGet, "/v1beta/models"},
+	} {
+		req := httptest.NewRequest(route.method, route.path, nil)
+		req.Header.Set("Authorization", "Bearer test-key")
+		w := httptest.NewRecorder()
+		server.engine.ServeHTTP(w, req)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s %s missing scope = %d", route.method, route.path, w.Code)
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, "/v1/realtime/client_secrets", strings.NewReader(`{"session":{"type":"realtime","model":"gpt-realtime"}}`))
+	req.Header.Set("Authorization", "Bearer test-key")
+	req.Header.Set(gatewayCallerHeader, caller)
+	w := httptest.NewRecorder()
+	server.engine.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("client secret creation = %d", w.Code)
+	}
+	secret := ojson.GetBytes(w.Body.Bytes(), "value").String()
+	if secret == "" {
+		t.Fatal("missing client secret")
+	}
+	call := httptest.NewRequest(http.MethodPost, "/v1/realtime/calls", strings.NewReader("v=0\r\n"))
+	call.Header.Set("Authorization", "Bearer "+secret)
+	call.Header.Set("Content-Type", "application/sdp")
+	result := httptest.NewRecorder()
+	server.engine.ServeHTTP(result, call)
+	if result.Code == http.StatusUnauthorized {
+		t.Fatal("valid ephemeral client secret was rejected")
+	}
+}
+
+func TestGatewayKeyCannotEnterTunnelRealm(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	r.GET("/v1/tunnel", rejectGatewayTunnelKey("trusted-gateway"), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	for _, tc := range []struct{ name, path, header, value string }{
+		{"bearer", "/v1/tunnel", "Authorization", "Bearer trusted-gateway"},
+		{"alternate", "/v1/tunnel", "X-Api-Key", "trusted-gateway"},
+		{"google", "/v1/tunnel", "X-Goog-Api-Key", "trusted-gateway"},
+		{"query", "/v1/tunnel?key=trusted-gateway", "", ""},
+		{"query token", "/v1/tunnel?auth_token=trusted-gateway", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.header != "" {
+				req.Header.Set(tc.header, tc.value)
+			}
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized {
+				t.Fatalf("status = %d", w.Code)
+			}
+		})
+	}
+}
+
+func TestGatewayScopeCoversTranscription(t *testing.T) {
+	t.Setenv("CPA_GATEWAY_TRUSTED_KEY", "private-client-key")
+	cfg := &config.Config{}
+	cfg.Codex.AudioTranscriptionEnabled = true
+	server := dictationServer(t, cfg)
+	request := func(caller string) int {
+		req := dictationRequest(t, []byte("not multipart"), "application/json")
+		if caller != "" {
+			req.Header.Set(gatewayCallerHeader, caller)
+		}
+		w := httptest.NewRecorder()
+		server.Handler().ServeHTTP(w, req)
+		return w.Code
+	}
+	if got := request(""); got != http.StatusUnauthorized {
+		t.Fatalf("missing caller = %d", got)
+	}
+	if got := request(strings.Repeat("a", 64)); got != http.StatusBadRequest {
+		t.Fatalf("valid caller did not reach parser = %d", got)
 	}
 }
 
