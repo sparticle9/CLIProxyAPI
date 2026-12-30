@@ -46,7 +46,14 @@ func (c *codexPersistentClock) apply(ctx context.Context, doc *ojson.Doc, req cl
 		return thinking.NewThinkingErrorWithModel(thinking.ErrThinkingNotSupported, "persistent mode requires full conversation input", req.Model)
 	}
 
-	items, history := inspectPersistentHistory(input.Array(), turn)
+	// Set the terminal compaction trigger aside until all history injections are complete.
+	items := input.Array()
+	var trigger string
+	if n := len(items); n > 0 && items[n-1].Get("type").String() == "compaction_trigger" {
+		trigger = items[n-1].Raw
+		items = items[:n-1]
+	}
+	items, history := inspectPersistentHistory(items, turn)
 
 	now := c.now().UTC()
 	var instructions, budget string
@@ -71,7 +78,7 @@ func (c *codexPersistentClock) apply(ctx context.Context, doc *ojson.Doc, req cl
 	}
 
 	// Keep opaque reasoning, tool items and retained messages byte-for-byte.
-	out := make([]string, 0, len(items)+3)
+	out := make([]string, 0, len(items)+4)
 	messages := make(map[int]string, 3)
 	add := func(text string) {
 		messages[len(out)] = text
@@ -90,6 +97,9 @@ func (c *codexPersistentClock) apply(ctx context.Context, doc *ojson.Doc, req cl
 	}
 	if !history.hasReminder {
 		add(now.Format(codexReminderLayout))
+	}
+	if trigger != "" {
+		out = append(out, trigger)
 	}
 	if err := doc.SetRaw("input", "["+strings.Join(out, ",")+"]"); err != nil {
 		return err
