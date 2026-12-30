@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/MoeForge/moego/ojson"
@@ -44,20 +45,34 @@ func TestCodexCompactViaResponsesTransport(t *testing.T) {
 	const frame = `{"type":"response.completed","response":{"id":"resp_1","object":"response","status":"completed","model":"gpt-6.3-astra","created_at":123,"instructions":"private","output":` + window + `,"usage":{"input_tokens":123,"output_tokens":10,"total_tokens":133}}}`
 	for _, tc := range []struct {
 		name             string
-		ws               bool
+		ws, persistent   bool
 		dial             int
 		wantWS, wantHTTP int32
 	}{
-		{"http", false, 0, 0, 1},
-		{"websocket", true, 0, 1, 0},
-		{"handshake fallback", true, 426, 1, 1},
+		{"http", false, false, 0, 0, 1},
+		{"websocket", true, false, 0, 1, 0},
+		{"handshake fallback", true, false, 426, 1, 1},
+		{"persistent http", false, true, 0, 0, 1},
+		{"persistent websocket", true, true, 0, 1, 0},
+		{"persistent handshake fallback", true, true, 426, 1, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			check := func(payload []byte) {
 				t.Helper()
 				d := ojson.NewDoc(payload)
-				if d.Get("input.#").Int() != 2 || d.Get("input.0.content.0.text").String() != "keep this" || d.Get("input.1.type").String() != "compaction_trigger" {
-					t.Errorf("invalid compaction window: %s", d.Get("input").Raw)
+				items := d.Get("input").Array()
+				if tc.persistent {
+					if len(items) != 5 || !strings.HasPrefix(items[0].Get("content.0.text").String(), "<persistent_mode>") ||
+						!strings.Contains(items[1].Get("content.0.text").String(), "The task deadline is ") ||
+						items[2].Get("content.0.text").String() != "keep this" ||
+						!strings.HasPrefix(items[3].Get("content.0.text").String(), "<current_time_reminder>") {
+						t.Error("expected persistent mode, budget, user, reminder, then trigger")
+					}
+				} else if len(items) != 2 || items[0].Get("content.0.text").String() != "keep this" {
+					t.Error("unexpected compaction history")
+				}
+				if len(items) == 0 || items[len(items)-1].Get("type").String() != "compaction_trigger" {
+					t.Error("compaction trigger must be the final input item")
 				}
 				if d.Get("instructions").String() != "override" || d.Get("store").Bool() {
 					t.Error("payload rules or store setting lost")
@@ -78,15 +93,23 @@ func TestCodexCompactViaResponsesTransport(t *testing.T) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				_, _ = io.WriteString(w, "event: response.completed\ndata: "+frame+"\n\n")
 			})
+			settings, triggerPath := "", "input.1.type"
+			if tc.persistent {
+				settings, triggerPath = persistentSDKSettings+",", "input.4.type"
+			}
+			// The override must see the trigger in its final position after injection.
 			cfg := &config.Config{Payload: config.PayloadConfig{Override: []config.PayloadRule{{
-				Models: []config.PayloadModelRule{{Name: "gpt-6.3-astra", Protocol: "codex"}},
+				Models: []config.PayloadModelRule{{
+					Name: "gpt-6.3-astra", Protocol: "codex",
+					Match: []map[string]any{{triggerPath: "compaction_trigger"}},
+				}},
 				Params: map[string]any{"instructions": "override"},
 			}}}}
 			a := &cliproxyauth.Auth{
 				ID: "test", Provider: "codex", Attributes: map[string]string{"base_url": srv.URL},
 				Metadata: map[string]any{"access_token": "test", "compact_via_responses": true, "http_to_websockets": tc.ws},
 			}
-			const body = `{"model":"gpt-6.3-astra","instructions":"original","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"keep this"}]}]}`
+			body := `{` + settings + `"model":"gpt-6.3-astra","instructions":"original","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"keep this"}]}]}`
 			req := cliproxyexecutor.Request{Model: "gpt-6.3-astra", Payload: []byte(body)}
 			opts := cliproxyexecutor.Options{SourceFormat: sdktranslator.FormatOpenAIResponse, OriginalRequest: req.Payload, Alt: "responses/compact"}
 			resp, err := NewCodexAutoExecutor(cfg).Execute(context.Background(), a, req, opts)
