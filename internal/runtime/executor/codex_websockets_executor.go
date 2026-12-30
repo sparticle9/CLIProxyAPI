@@ -80,6 +80,30 @@ func (e *CodexAutoExecutor) Execute(ctx context.Context, auth *cliproxyauth.Auth
 	if e == nil || e.httpExec == nil || e.wsExec == nil {
 		return cliproxyexecutor.Response{}, fmt.Errorf("codex auto executor: executor is nil")
 	}
+	if opts.Alt == "responses/compact" && opts.SourceFormat == sdktranslator.FormatOpenAIResponse &&
+		cliproxyexecutor.ResponseFormatOrSource(opts) == sdktranslator.FormatOpenAIResponse &&
+		auth.CodexCompactViaResponses() && !cliproxyexecutor.DownstreamWebsocket(ctx) && codexvideo.File(ctx) == nil {
+		payload, err := helps.CodexCompactRequest(req.Payload)
+		if err != nil {
+			return cliproxyexecutor.Response{}, statusErr{code: http.StatusBadRequest, msg: err.Error(), requestScoped: true}
+		}
+		req.Payload = payload
+		opts.Alt = ""
+		resp, err := e.executeRequest(ctx, auth, req, opts)
+		if err != nil {
+			return cliproxyexecutor.Response{}, err
+		}
+		window, err := helps.CodexCompactResponse(resp.Payload)
+		if err != nil || resp.Incomplete {
+			return cliproxyexecutor.Response{}, statusErr{code: http.StatusBadGateway, msg: "missing completed Codex compaction", requestScoped: true}
+		}
+		resp.Payload = window
+		return resp, nil
+	}
+	return e.executeRequest(ctx, auth, req, opts)
+}
+
+func (e *CodexAutoExecutor) executeRequest(ctx context.Context, auth *cliproxyauth.Auth, req cliproxyexecutor.Request, opts cliproxyexecutor.Options) (cliproxyexecutor.Response, error) {
 	if codexvideo.File(ctx) == nil && codexShouldUseWebsockets(ctx, auth, opts) {
 		return e.wsExec.Execute(ctx, auth, req, opts)
 	}
